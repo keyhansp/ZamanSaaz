@@ -1,0 +1,252 @@
+package ir.zamansaz.pro
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.viewmodel.compose.viewModel
+import ir.zamansaz.pro.service.BiometricLockHelper
+import ir.zamansaz.pro.ui.screens.*
+import ir.zamansaz.pro.ui.theme.ZamanSazTheme
+import ir.zamansaz.pro.viewmodel.FocusMode
+import ir.zamansaz.pro.viewmodel.PlannerViewModel
+
+class MainActivity : FragmentActivity() {
+
+    companion object {
+        const val EXTRA_OPEN_TAB = "extra_open_tab"
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val initialTab = intent?.getIntExtra(EXTRA_OPEN_TAB, 0)?.coerceIn(0, 4) ?: 0
+
+        setContent {
+            val vm: PlannerViewModel = viewModel()
+            val dark by vm.darkTheme.collectAsState()
+            val dynamic by vm.dynamicColor.collectAsState()
+            val biometricEnabled by vm.biometricEnabled.collectAsState()
+            var unlocked by remember { mutableStateOf(!biometricEnabled) }
+
+            LaunchedEffect(biometricEnabled) {
+                if (biometricEnabled && !unlocked && BiometricLockHelper.canAuthenticate(this@MainActivity)) {
+                    BiometricLockHelper.authenticate(
+                        activity = this@MainActivity,
+                        onSuccess = { unlocked = true },
+                        onFailure = { unlocked = false }
+                    )
+                } else if (!biometricEnabled) {
+                    unlocked = true
+                }
+            }
+
+            ZamanSazTheme(darkTheme = dark, dynamicColor = dynamic) {
+                if (!unlocked) {
+                    Surface(Modifier.fillMaxSize()) {
+                        Column(
+                            Modifier.fillMaxSize().padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.height(16.dp))
+                            Text("زمان‌ساز پرو قفل است", style = MaterialTheme.typography.titleLarge)
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = {
+                                BiometricLockHelper.authenticate(this@MainActivity, onSuccess = { unlocked = true }, onFailure = {})
+                            }) { Text("باز کردن با اثرانگشت / چهره") }
+                        }
+                    }
+                } else {
+                    ZamanSazRoot(vm = vm, initialTab = initialTab)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ZamanSazRoot(vm: PlannerViewModel, initialTab: Int = 0) {
+    val context = LocalContext.current
+    var tab by remember { mutableIntStateOf(initialTab) }
+    var showShutdown by remember { mutableStateOf(false) }
+    val statusMsg by vm.statusMessage.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val calendarPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.refreshDeviceCalendar()
+    }
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    // Persian Voice-to-Task Capture (fa-IR)
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                vm.quickAddNaturalLanguage(spoken)
+            }
+        }
+    }
+
+    // SAF JSON Backup Export & Restore
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(vm.buildBackupJson().toByteArray(Charsets.UTF_8))
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                if (!raw.isNullOrBlank()) {
+                    vm.restoreFromBackupJson(raw)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun launchPersianVoiceCapture() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "کار خود را به فارسی بگویید (مثلاً: مطالعه ساعت ۱۰ شصت دقیقه)")
+        }
+        try {
+            voiceLauncher.launch(intent)
+        } catch (_: Exception) {
+            // Device without speech recognizer
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(statusMsg) {
+        statusMsg?.let {
+            snackbarHostState.showSnackbar(it)
+            vm.clearStatusMessage()
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = { Text("زمان‌ساز پرو APEX", style = MaterialTheme.typography.titleLarge) },
+                actions = {
+                    IconButton(onClick = { launchPersianVoiceCapture() }) {
+                        Icon(Icons.Rounded.Mic, contentDescription = "ثبت صوتی فارسی")
+                    }
+                },
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        bottomBar = {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                val items = listOf(
+                    Triple("امروز", Icons.Rounded.WbSunny, 0),
+                    Triple("تقویم", Icons.Rounded.CalendarMonth, 1),
+                    Triple("ماتریس", Icons.Rounded.GridView, 2),
+                    Triple("تمرکز", Icons.Rounded.Timer, 3),
+                    Triple("تعادل", Icons.Rounded.Tune, 4)
+                )
+                items.forEach { (label, icon, idx) ->
+                    NavigationBarItem(
+                        selected = tab == idx,
+                        onClick = { tab = idx },
+                        icon = { Icon(icon, contentDescription = label) },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        Box(Modifier.padding(padding)) {
+            when (tab) {
+                0 -> TodayScreen(
+                    vm = vm,
+                    onStartMicroFocus = { id -> vm.selectFocusMode(FocusMode.MICRO, id, autoStart = true); tab = 3 },
+                    onStartFocus = { id -> vm.selectFocusMode(FocusMode.POMODORO, id, autoStart = false); tab = 3 },
+                    onOpenShutdown = { showShutdown = true }
+                )
+                1 -> CalendarScreen(
+                    vm = vm,
+                    onRequestCalendarPermission = { calendarPermLauncher.launch(Manifest.permission.READ_CALENDAR) }
+                )
+                2 -> MatrixWoopScreen(
+                    vm = vm,
+                    onVoiceCapture = { launchPersianVoiceCapture() }
+                )
+                3 -> FocusScreen(vm)
+                4 -> AnalyticsAndSettingsScreen(
+                    vm = vm,
+                    onExportBackup = { exportBackupLauncher.launch("zamansaz_pro_backup.json") },
+                    onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain")) }
+                )
+            }
+        }
+    }
+
+    if (showShutdown) {
+        var win by remember { mutableStateOf("") }
+        var forgiveness by remember { mutableStateOf("") }
+        var lesson by remember { mutableStateOf("") }
+        var rating by remember { mutableFloatStateOf(4f) }
+        AlertDialog(
+            onDismissRequest = { showShutdown = false },
+            title = { Text("🌙 مراسم پایان روز و خودبخشودگی") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("حلقه‌های باز ذهن را ببند و بدون عذاب وجدان کارهای ناتمام را به فردا منتقل کن:")
+                    OutlinedTextField(value = win, onValueChange = { win = it }, label = { Text("پیروزی امروز") })
+                    OutlinedTextField(value = forgiveness, onValueChange = { forgiveness = it }, label = { Text("جمله خودبخشودگی (Wohl 2010)") })
+                    OutlinedTextField(value = lesson, onValueChange = { lesson = it }, label = { Text("یک اصلاح کوچک برای فردا") })
+                    Slider(value = rating, onValueChange = { rating = it }, valueRange = 1f..5f, steps = 3)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    vm.completeShutdownRitual(rating.toInt(), win.ifBlank { "پایان منظم روز" }, forgiveness, lesson, true)
+                    showShutdown = false
+                }) { Text("ثبت و پایان روز") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showShutdown = false }) { Text("انصراف") }
+            }
+        )
+    }
+}
