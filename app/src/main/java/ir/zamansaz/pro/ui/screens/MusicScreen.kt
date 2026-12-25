@@ -583,7 +583,7 @@ private fun NowPlayingTab(
                 item { FilterChip(selected = playback.pointAMs != null, onClick = { musicVm.toggleABRepeat() }, label = { Text("🔁 A↔B", fontSize = 11.sp) }) }
                 item {
                     val sleepLabel = when {
-                        playback.sleepRemainingSec > 0 -> "🌙 ${playback.sleepRemainingSec / 60}:${(playback.sleepRemainingSec % 60.toString().padStart(2, '0'))}"
+                        playback.sleepRemainingSec > 0 -> "🌙 ${playback.sleepRemainingSec / 60}:${(playback.sleepRemainingSec % 60).toString().padStart(2, '0')}"
                         playback.sleepSongsRemaining > 0 -> "🌙 ${playback.sleepSongsRemaining} songs"
                         else -> "🌙 Sleep Timer"
                     }
