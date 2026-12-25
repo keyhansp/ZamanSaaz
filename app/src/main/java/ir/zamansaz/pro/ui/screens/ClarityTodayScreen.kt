@@ -512,8 +512,7 @@ fun ClarityTodayScreen(
                                 }
                                 if (info.occasions.isNotEmpty()) {
                                     Text(
-                                        info.occasions.first().title,
-                                        fontSize = 10.sp,
+info.occasions.first(),                                        fontSize = 10.sp,
                                         color = if (info.isOfficialHoliday) RoseAlert else AmberWarm
                                     )
                                 }
