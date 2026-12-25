@@ -18,6 +18,10 @@ import java.io.File
 object MusicLibraryScanner {
     private val artCache = object : LruCache<String, Bitmap>(32) {}
     private val thumbCache = object : LruCache<String, Bitmap>(120) {}
+    private val noArtCache = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun peekTrackThumbnail(uri: Uri): Bitmap? = thumbCache.get(uri.toString())
+    fun hasNoArtCached(uri: Uri): Boolean = noArtCache.contains(uri.toString())
     private const val CACHE_FILE = "sonic_library_cache_v9.json"
 
     fun loadCache(context: Context): List<AudioTrackItem> {
@@ -232,7 +236,7 @@ object MusicLibraryScanner {
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(context, uri)
-            val bytes = mmr.embeddedPicture ?: return null
+            val bytes = mmr.embeddedPicture ?: run { noArtCache.add(key); return null }
             val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             if (bmp != null) artCache.put(key, bmp)
@@ -250,6 +254,7 @@ object MusicLibraryScanner {
     fun loadTrackThumbnail(context: Context, uri: Uri): Bitmap? {
         val key = uri.toString()
         thumbCache.get(key)?.let { return it }
+        if (noArtCache.contains(key)) return null
 
         // Persistent Disk Thumbnail Cache (survives cold restarts for instant 1,000+ track scrolling)
         val cacheDir = File(context.cacheDir, "zurvan_art_thumbs")
@@ -274,7 +279,7 @@ object MusicLibraryScanner {
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(context, uri)
-            val bytes = mmr.embeddedPicture ?: return null
+            val bytes = mmr.embeddedPicture ?: run { noArtCache.add(key); return null }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             var sample = 1

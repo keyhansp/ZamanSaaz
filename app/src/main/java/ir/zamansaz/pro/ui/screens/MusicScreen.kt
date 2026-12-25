@@ -18,6 +18,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -283,7 +290,10 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
                 onOpenLibrary = { subTab = 2 },
                 onPickFiles = { pickAudioLauncher.launch(arrayOf("audio/*")) },
                 onAddToPlaylist = { playback.currentTrack?.let { tracksToAddToPlaylist = listOf(it) } },
+                queue = queue,
                 activeReplayGainDb = activeReplayGainDb,
+                onOpenEq = { subTab = 1 },
+                onOpenQueue = { subTab = 3 },
                 onOpenCarMode = { showCarMode = true }
             )
             1 -> EqualizerDspTab(
@@ -738,213 +748,374 @@ private fun NowPlayingTab(
     onOpenLibrary: () -> Unit,
     onPickFiles: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    queue: List<AudioTrackItem> = emptyList(),
     activeReplayGainDb: Float? = null,
+    onOpenEq: () -> Unit = {},
+    onOpenQueue: () -> Unit = {},
     onOpenCarMode: () -> Unit = {}
 ) {
     val track = playback.currentTrack
     val dur = playback.durationMs.coerceAtLeast(1L)
     val pos = playback.positionMs.coerceIn(0L, dur)
+    val remaining = (dur - pos).coerceAtLeast(0L)
+
+    var showTopBar by remember { mutableStateOf(true) }
+    var showBottomExtras by remember { mutableStateOf(false) }
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
+    val accentColor = remember(playback.currentAlbumArt) {
+        playback.currentAlbumArt?.let { extractDominantColor(it) } ?: TealDeep
+    }
+    val currentQueueIndex = remember(queue, track) {
+        if (track == null || queue.isEmpty()) 0
+        else (queue.indexOfFirst { it.uri == track.uri } + 1).coerceAtLeast(1)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        accentColor.copy(alpha = 0.42f),
+                        accentColor.copy(alpha = 0.16f),
+                        Color(0xFF0A0F14)
+                    )
+                )
+            )
     ) {
-        item {
-            val accentColor = remember(playback.currentAlbumArt) {
-                playback.currentAlbumArt?.let { extractDominantColor(it) } ?: TealDeep
-            }
-            Card(
-                shape = RoundedCornerShape(28.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier.fillMaxWidth()
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // ─── Top Header (Tap toggles Top Action Bar like jetAudio) ───
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { showTopBar = !showTopBar },
+                            onDoubleTap = { musicVm.togglePlayPause() }
+                        )
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.30f), Color.Transparent)))
-                        .padding(18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Swipeable Album Art (Swipe Left/Right -> Next/Prev Track!)
-                    Box(
-                        modifier = Modifier
-                            .size(210.dp)
-                            .clip(RoundedCornerShape(26.dp))
-                            .background(Brush.linearGradient(listOf(TealDeep, Color(0xFF1E3A8A), Color(0xFF312E81))))
-                            .pointerInput(Unit) {
-                                detectHorizontalDragGestures(
-                                    onDragEnd = {
-                                        if (dragAccum > 80f) musicVm.prevTrack()
-                                        else if (dragAccum < -80f) musicVm.nextTrack()
-                                        dragAccum = 0f
-                                    },
-                                    onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount }
-                                )
-                            },
-                        contentAlignment = Alignment.Center
+                    IconButton(onClick = onOpenLibrary, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.ChevronLeft, "Library", tint = TealNeon, modifier = Modifier.size(28.dp))
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (playback.currentAlbumArt != null) {
-                            Image(
-                                bitmap = playback.currentAlbumArt.asImageBitmap(),
-                                contentDescription = "Album Art",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Icon(Icons.Rounded.Album, contentDescription = null, modifier = Modifier.size(96.dp), tint = TealNeon.copy(alpha = 0.85f))
-                        }
-                        if (track != null) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color.Black.copy(alpha = 0.65f),
-                                modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
-                            ) {
-                                Text(track.formatBadge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp), color = TealNeon, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color.Black.copy(alpha = 0.5f),
-                            modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp)
-                        ) {
-                            Text("↔ Swipe cover = Next / Previous", modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), color = Color.White.copy(alpha = 0.8f), fontSize = 9.sp)
-                        }
-                    }
-
-                    // Live 24-Bar Audio Spectrum Visualizer
-                    Canvas(Modifier.fillMaxWidth().height(44.dp)) {
-                        val count = bars.size.coerceAtLeast(1)
-                        val gap = 6f
-                        val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(4f)
-                        bars.forEachIndexed { idx, amp ->
-                            val h = (size.height * amp).coerceAtLeast(6f)
-                            val c = when { idx < 8 -> TealNeon; idx < 16 -> IndigoAccent; else -> AmberWarm }
-                            drawRoundRect(color = c, topLeft = Offset(idx * (barW + gap), size.height - h), size = Size(barW, h), cornerRadius = CornerRadius(6f, 6f))
-                        }
-                    }
-
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(track?.title ?: "Zurvan Sonic Ultra", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = track?.artist ?: "Zurvan",
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = track?.title ?: "No Track Playing",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val albumTxt = track?.album?.takeIf { it.isNotBlank() && !it.equals("Unknown Album", true) } ?: ""
+                        if (albumTxt.isNotBlank()) {
                             Text(
-                                track?.let { "${it.artist} • ${it.album}" } ?: "Open tracks from Library or + Open File",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = albumTxt,
+                                fontSize = 11.sp,
+                                color = Color.White.copy(alpha = 0.65f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (track != null) {
-                            IconButton(onClick = { musicVm.toggleFavorite(track) }) {
-                                Icon(
-                                    if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    contentDescription = "Favorite",
-                                    tint = if (isFavorite) RoseAlert else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
                     }
-
-                    if (track == null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(onClick = onOpenLibrary, modifier = Modifier.weight(1f)) { Text("📚 Library", fontSize = 12.sp) }
-                            FilledTonalButton(onClick = onPickFiles, modifier = Modifier.weight(1f)) { Text("+ Open File", fontSize = 12.sp) }
-                        }
+                    IconButton(onClick = onOpenQueue, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.QueueMusic, "Queue", tint = TealNeon, modifier = Modifier.size(24.dp))
                     }
+                }
 
-                    Column(Modifier.fillMaxWidth()) {
-                        Slider(value = pos.toFloat(), onValueChange = { musicVm.seekTo(it.toLong()) }, valueRange = 0f..dur.toFloat(), modifier = Modifier.fillMaxWidth())
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(formatDurationMs(pos), style = MaterialTheme.typography.labelSmall, color = TealNeon)
-                            if (playback.pointAMs != null) {
-                                val abTxt = if (playback.pointBMs != null) {
-                                    "🔁 A ${formatDurationMs(playback.pointAMs)} ↔ B ${formatDurationMs(playback.pointBMs)}"
-                                } else "🔁 A: ${formatDurationMs(playback.pointAMs)}"
-                                Text(abTxt, style = MaterialTheme.typography.labelSmall, color = AmberWarm, fontWeight = FontWeight.Bold)
-                            }
-                            Text(formatDurationMs(dur), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // ─── Tap-to-Hide Top Icon Strip (jetAudio style) ───
+                AnimatedVisibility(
+                    visible = showTopBar,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.PlaylistAdd, "Playlist", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
                         }
-                    }
-
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { musicVm.toggleShuffle() }) {
-                            Icon(Icons.Rounded.Shuffle, "Shuffle", tint = if (playback.shuffleEnabled) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        IconButton(onClick = { musicVm.prevTrack() }) { Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(30.dp)) }
-                        IconButton(onClick = { musicVm.skipBackward() }) { Icon(Icons.Rounded.Replay10, "Rewind", Modifier.size(26.dp)) }
-                        FilledIconButton(
-                            onClick = { musicVm.togglePlayPause() },
-                            modifier = Modifier.size(62.dp),
-                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = TealDeep, contentColor = Color.White)
-                        ) {
-                            Icon(if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", Modifier.size(36.dp))
-                        }
-                        IconButton(onClick = { musicVm.skipForward() }) { Icon(Icons.Rounded.Forward10, "Forward", Modifier.size(26.dp)) }
-                        IconButton(onClick = { musicVm.nextTrack() }) { Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(30.dp)) }
-                        IconButton(onClick = { musicVm.cycleRepeatMode() }) {
+                        IconButton(onClick = { track?.let { musicVm.toggleFavorite(it) } }, modifier = Modifier.size(34.dp)) {
                             Icon(
-                                if (playback.repeatMode == MusicRepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                                playback.repeatMode.label,
-                                tint = if (playback.repeatMode != MusicRepeatMode.OFF) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant
+                                if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                "Favorite",
+                                tint = if (isFavorite) RoseAlert else Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp)
                             )
                         }
-                    }
-
-                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("🎛️ ${if (dsp.masterEnabled) JetAudioPresets.all32[dsp.presetIndex].name else "DSP Off"}", style = MaterialTheme.typography.labelSmall, color = TealNeon, fontWeight = FontWeight.Bold)
-                            val rgTxt = if (dsp.replayGainEnabled && activeReplayGainDb != null) " • RG ${String.format("%+.1fdB", activeReplayGainDb)}" else ""
-                            Text("Speed ${(dsp.speed * 100).roundToInt()}% • Pitch ${if (dsp.pitchSemitones >= 0) "+" else ""}${dsp.pitchSemitones}$rgTxt", style = MaterialTheme.typography.labelSmall)
+                        IconButton(onClick = onOpenEq, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                Icons.Rounded.Equalizer,
+                                "EQ",
+                                tint = if (dsp.masterEnabled) TealNeon else Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        IconButton(onClick = onOpenTagInfo, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Info, "Tags & Info", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
+                        }
+                        IconButton(onClick = onOpenSleep, modifier = Modifier.size(34.dp)) {
+                            val sleepActive = playback.sleepRemainingSec > 0 || playback.sleepSongsRemaining > 0
+                            Icon(
+                                Icons.Rounded.Timer,
+                                "Sleep Timer",
+                                tint = if (sleepActive) AmberWarm else Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        IconButton(onClick = onOpenBookmark, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                Icons.Rounded.BookmarkAdd,
+                                "Bookmark",
+                                tint = if (bookmarks.isNotEmpty()) TealNeon else Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        IconButton(onClick = onOpenCarMode, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.DirectionsCar, "Car Mode", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
                         }
                     }
                 }
             }
-        }
 
-        // Pro Feature Chips
-        item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { FilterChip(selected = playback.pointAMs != null, onClick = { musicVm.toggleABRepeat() }, label = { Text("🔁 A↔B", fontSize = 11.sp) }) }
-                item {
-                    val sleepLabel = when {
-                        playback.sleepRemainingSec > 0 -> "🌙 ${playback.sleepRemainingSec / 60}:${(playback.sleepRemainingSec % 60).toString().padStart(2, '0')}"
-                        playback.sleepSongsRemaining > 0 -> "🌙 ${playback.sleepSongsRemaining} songs"
-                        else -> "🌙 Sleep Timer"
-                    }
-                    FilterChip(selected = playback.sleepRemainingSec > 0 || playback.sleepSongsRemaining > 0, onClick = onOpenSleep, label = { Text(sleepLabel, fontSize = 11.sp) })
-                }
-                item { AssistChip(onClick = onOpenBookmark, label = { Text("🔖 Bookmark", fontSize = 11.sp) }) }
-                item { FilterChip(selected = playback.shakeToNext, onClick = { musicVm.setShakeToNext(!playback.shakeToNext) }, label = { Text("📳 Shake=Next", fontSize = 11.sp) }) }
-                item { FilterChip(selected = playback.keepScreenOn, onClick = { musicVm.setKeepScreenOn(!playback.keepScreenOn) }, label = { Text("☀️ Keep On", fontSize = 11.sp) }) }
-                item { AssistChip(onClick = onAddToPlaylist, label = { Text("📂 Playlist", fontSize = 11.sp) }) }
-                item { AssistChip(onClick = onOpenCarMode, label = { Text("🚗 Car Mode", fontSize = 11.sp) }) }
-                item { AssistChip(onClick = onOpenTagInfo, label = { Text("🏷️ Tags & Info", fontSize = 11.sp) }) }
-            }
-        }
-
-        // Bookmarks List for Current Track (Musicolet / Poweramp)
-        if (bookmarks.isNotEmpty()) {
-            item {
-                Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("🔖 Track Bookmarks", style = MaterialTheme.typography.titleMedium)
-                        bookmarks.forEach { bm ->
-                            Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant).clickable { musicVm.seekTo(bm.positionMs) }.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(formatDurationMs(bm.positionMs), color = TealNeon, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                Spacer(Modifier.width(10.dp))
-                                Text(bm.note, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                IconButton(onClick = { musicVm.deleteBookmark(bm) }, modifier = Modifier.size(26.dp)) {
-                                    Icon(Icons.Rounded.Close, null, Modifier.size(14.dp), tint = RoseAlert)
+            // ─── Pure Clean Album Art (Zero Overlay Text! Swipe=Next/Prev, DoubleTap=Play/Pause, Top/Bottom Tap=Toggle Bars) ───
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.86f)
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Brush.linearGradient(listOf(TealDeep.copy(alpha = 0.7f), Color(0xFF141D26))))
+                        .pointerInput(track?.uri) {
+                            detectTapGestures(
+                                onTap = { offset ->
+                                    if (offset.y < size.height / 2f) {
+                                        showTopBar = !showTopBar
+                                    } else {
+                                        showBottomExtras = !showBottomExtras
+                                    }
+                                },
+                                onDoubleTap = {
+                                    musicVm.togglePlayPause()
                                 }
+                            )
+                        }
+                        .pointerInput(track?.uri) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    if (dragAccum > 80f) musicVm.prevTrack()
+                                    else if (dragAccum < -80f) musicVm.nextTrack()
+                                    dragAccum = 0f
+                                },
+                                onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (playback.currentAlbumArt != null) {
+                        Image(
+                            bitmap = playback.currentAlbumArt.asImageBitmap(),
+                            contentDescription = "Album Art",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (track == null) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(16.dp)
+                        ) {
+                            Icon(Icons.Rounded.Album, null, modifier = Modifier.size(72.dp), tint = TealNeon.copy(alpha = 0.8f))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = onOpenLibrary) { Text("Library", fontSize = 12.sp) }
+                                FilledTonalButton(onClick = onPickFiles) { Text("Open File", fontSize = 12.sp) }
                             }
                         }
+                    } else {
+                        Icon(Icons.Rounded.Album, contentDescription = null, modifier = Modifier.size(96.dp), tint = TealNeon.copy(alpha = 0.85f))
+                    }
+                }
+            }
+
+            // ─── Bottom Area: Optional Extra Bar (Tap bottom to toggle) + Clean Seekbar & Transport ───
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { showBottomExtras = !showBottomExtras },
+                            onDoubleTap = { musicVm.togglePlayPause() }
+                        )
+                    },
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                // Tap-to-Hide jetAudio Extra Controls Strip (-10s | Speed | A↔B | Pitch | +10s)
+                AnimatedVisibility(
+                    visible = showBottomExtras,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Black.copy(alpha = 0.34f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { musicVm.skipBackward() }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.FastRewind, "Rewind", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            TextButton(
+                                onClick = {
+                                    val nextSpeed = when {
+                                        dsp.speed < 0.9f -> 1.0f
+                                        dsp.speed < 1.15f -> 1.25f
+                                        dsp.speed < 1.4f -> 1.5f
+                                        else -> 0.75f
+                                    }
+                                    musicVm.setPlaybackSpeed(nextSpeed)
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text("${(dsp.speed * 100).roundToInt()}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(
+                                onClick = { musicVm.toggleABRepeat() },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    "A ↔ B",
+                                    color = if (playback.pointAMs != null) AmberWarm else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            TextButton(
+                                onClick = onOpenEq,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    if (dsp.pitchSemitones == 0) "Pitch 0" else "Pitch ${if (dsp.pitchSemitones > 0) "+" else ""}${dsp.pitchSemitones}",
+                                    color = Color.White,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            IconButton(onClick = { musicVm.skipForward() }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.FastForward, "Forward", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+
+                // Time + Queue Index (28/68) + Remaining Time
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(formatDurationMs(pos), fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
+                    if (queue.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .background(Color.White.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                                .clickable { onOpenQueue() }
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("$currentQueueIndex/${queue.size}", fontSize = 10.sp, color = Color.White.copy(alpha = 0.85f))
+                        }
+                    }
+                    Text("-${formatDurationMs(remaining)}", fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
+                }
+
+                // Slim Seekbar
+                Slider(
+                    value = pos.toFloat(),
+                    onValueChange = { musicVm.seekTo(it.toLong()) },
+                    valueRange = 0f..dur.toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = TealNeon,
+                        activeTrackColor = TealNeon,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.24f)
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(28.dp)
+                )
+
+                // Clean 5-Button Transport Row (Shuffle | Prev | Play/Pause | Next | Repeat)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { musicVm.toggleShuffle() }) {
+                        Icon(
+                            Icons.Rounded.Shuffle,
+                            "Shuffle",
+                            tint = if (playback.shuffleEnabled) TealNeon else Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    IconButton(onClick = { musicVm.prevTrack() }, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(34.dp))
+                    }
+                    IconButton(onClick = { musicVm.togglePlayPause() }, modifier = Modifier.size(58.dp)) {
+                        Icon(
+                            if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            "Play/Pause",
+                            tint = Color.White,
+                            modifier = Modifier.size(46.dp)
+                        )
+                    }
+                    IconButton(onClick = { musicVm.nextTrack() }, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(34.dp))
+                    }
+                    IconButton(onClick = { musicVm.cycleRepeatMode() }) {
+                        Icon(
+                            if (playback.repeatMode == MusicRepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            playback.repeatMode.label,
+                            tint = if (playback.repeatMode != MusicRepeatMode.OFF) TealNeon else Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }
@@ -1730,14 +1901,63 @@ private fun MusicLibraryTab(
                 }
             }
 
-            // ─── Full Non-Clipping #..Z Fast Scroller (All 27 Letters Always Fit) ───
+            // ─── Instant 0ms #..Z Fast Scroller (Tap OR Drag, Precomputed Map, Zero Lag) ───
             if (showAzRail) {
+                val azIndexMap = remember(baseList) {
+                    val map = HashMap<String, Int>(28)
+                    map["#"] = 0
+                    baseList.forEachIndexed { idx, item ->
+                        val ch = item.title.trimStart().firstOrNull()?.uppercaseChar()
+                        if (ch != null && ch in 'A'..'Z') {
+                            val key = ch.toString()
+                            if (!map.containsKey(key)) map[key] = idx
+                        }
+                    }
+                    map
+                }
+                var activeLetter by remember { mutableStateOf<String?>(null) }
+
+                fun jumpToLetter(letter: String) {
+                    val targetIdx = azIndexMap[letter] ?: return
+                    val headerOffset = if (!hasAudioPerm) 1 else 0
+                    listScope.launch { listState.scrollToItem(headerOffset + targetIdx) }
+                }
+
+                if (activeLetter != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black.copy(alpha = 0.78f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(activeLetter!!, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = TealNeon)
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
                         .padding(end = 1.dp, top = 2.dp, bottom = 72.dp)
-                        .width(18.dp),
+                        .width(20.dp)
+                        .pointerInput(azIndexMap) {
+                            detectVerticalDragGestures(
+                                onDragEnd = { activeLetter = null },
+                                onDragCancel = { activeLetter = null },
+                                onVerticalDrag = { change, _ ->
+                                    val h = size.height.coerceAtLeast(1)
+                                    val frac = (change.position.y / h.toFloat()).coerceIn(0f, 0.999f)
+                                    val idx = (frac * azLetters.size).toInt().coerceIn(0, azLetters.lastIndex)
+                                    val letter = azLetters[idx]
+                                    if (activeLetter != letter) {
+                                        activeLetter = letter
+                                        jumpToLetter(letter)
+                                    }
+                                }
+                            )
+                        },
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     azLetters.forEach { letter ->
@@ -1745,17 +1965,7 @@ private fun MusicLibraryTab(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .clickable {
-                                    val targetIdx = if (letter == "#") {
-                                        0
-                                    } else {
-                                        baseList.indexOfFirst { it.title.trimStart().uppercase().startsWith(letter) }
-                                    }
-                                    if (targetIdx >= 0) {
-                                        val headerOffset = if (!hasAudioPerm) 1 else 0
-                                        listScope.launch { listState.animateScrollToItem(headerOffset + targetIdx) }
-                                    }
-                                },
+                                .clickable { jumpToLetter(letter) },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -1763,7 +1973,7 @@ private fun MusicLibraryTab(
                                 fontSize = 8.sp,
                                 lineHeight = 8.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = TealNeon
+                                color = if (azIndexMap.containsKey(letter)) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                             )
                         }
                     }
@@ -1900,9 +2110,11 @@ private fun LyricsAndQueueTab(
 @Composable
 private fun TrackCoverThumbnail(uri: Uri, isActive: Boolean, sizeDp: Int = 48) {
     val context = LocalContext.current
-    var cover by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    var cover by remember(uri) { mutableStateOf(MusicLibraryScanner.peekTrackThumbnail(uri)) }
     LaunchedEffect(uri) {
-        cover = withContext(Dispatchers.IO) { MusicLibraryScanner.loadTrackThumbnail(context, uri) }
+        if (cover == null && !MusicLibraryScanner.hasNoArtCached(uri)) {
+            cover = withContext(Dispatchers.IO) { MusicLibraryScanner.loadTrackThumbnail(context, uri) }
+        }
     }
     Box(
         modifier = Modifier

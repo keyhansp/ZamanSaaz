@@ -13,11 +13,20 @@ android {
         applicationId = "ir.zamansaz.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "20.0.0-FLOW"
+        versionCode = 23
+        versionName = "21.0.0-JETCLEAN"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("zurvan_debug.jks")
+            storePassword = "zurvan2026"
+            keyAlias = "zurvandebug"
+            keyPassword = "zurvan2026"
+        }
     }
 
     buildTypes {
