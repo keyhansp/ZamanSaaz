@@ -78,7 +78,7 @@ data class MusicPlaybackState(
     val sleepSongsRemaining: Int = 0, // Musicolet-style Stop after N songs
     val shakeToNext: Boolean = false,
     val keepScreenOn: Boolean = false,
-    val activeQueueSlot: Int = 0      // 0=اصلی, 1=تمرکز, 2=مسیر/ورزش
+    val activeQueueSlot: Int = 0      // 0=Main, 1=Focus, 2=Workout
 )
 
 class MusicViewModel(application: Application) : AndroidViewModel(application), SensorEventListener {
@@ -226,7 +226,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
                     _playback.value = st.copy(sleepSongsRemaining = nextRem)
                     if (nextRem == 0) {
                         player.pause()
-                        _toastMsg.value = "🌙 تعداد آهنگ تایمر خواب تمام شد و پخش متوقف شد"
+                        _toastMsg.value = "🌙 Sleep timer song limit reached — playback stopped"
                         return
                     }
                 }
@@ -313,16 +313,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
             val scanned = withContext(Dispatchers.IO) {
                 MusicLibraryScanner.scanDeviceAudio(getApplication())
             }
-            val directFiles = _library.value.filter { it.folderName == "فایل‌های مستقیم" }
+            val directFiles = _library.value.filter { it.folderName == "Direct Files" }
             val merged = applyTagOverrides((scanned + directFiles).distinctBy { it.uri.toString() })
             _library.value = merged
             withContext(Dispatchers.IO) { MusicLibraryScanner.saveCache(getApplication(), merged) }
             _isScanning.value = false
             if (!silent) {
                 _toastMsg.value = if (merged.isEmpty()) {
-                    "فایل صوتی یافت نشد — از «+ انتخاب فایل» مستقیم موزیک باز کنید"
+                    "No audio files found — use + Open File to pick tracks"
                 } else {
-                    "🎵 ${merged.size} فایل صوتی ذخیره شد (دیگر نیازی به اسکن مجدد نیست)"
+                    "🎵 ${merged.size} audio tracks cached (auto-sync enabled)"
                 }
             }
         }
@@ -345,7 +345,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
             _library.value = merged
             withContext(Dispatchers.IO) { MusicLibraryScanner.saveCache(app, merged) }
             playQueue(imported, 0)
-            _toastMsg.value = "🎧 ${imported.size} فایل صوتی ذخیره و پخش شد"
+            _toastMsg.value = "🎧 ${imported.size} audio file(s) imported & playing"
         }
     }
 
@@ -391,8 +391,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         if (targetQueue.isNotEmpty()) {
             playQueue(targetQueue, multiQueueIndices[safe].coerceIn(0, targetQueue.lastIndex))
         }
-        val names = listOf("اصلی", "تمرکز", "مسیر/ورزش")
-        _toastMsg.value = "🎶 صف فعال: ${names[safe]}"
+        val names = listOf("Main", "Focus", "Workout")
+        _toastMsg.value = "🎶 Active Queue: ${names[safe]}"
     }
 
     fun playNextInQueue(track: AudioTrackItem) {
@@ -407,7 +407,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         _queue.value = curList
         multiQueues[_playback.value.activeQueueSlot] = curList
         player.addMediaItem(insertIdx, toMediaItem(track))
-        _toastMsg.value = "⏭️ «${track.title}» بلافاصله بعد از این آهنگ پخش می‌شود"
+        _toastMsg.value = "⏭️ Playing \"${track.title}\" next"
     }
 
     fun addToQueueEnd(tracks: List<AudioTrackItem>) {
@@ -422,7 +422,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         _queue.value = curList
         multiQueues[_playback.value.activeQueueSlot] = curList
         tracks.forEach { player.addMediaItem(toMediaItem(it)) }
-        _toastMsg.value = "➕ ${tracks.size} آهنگ به انتهای صف اضافه شد"
+        _toastMsg.value = "➕ Added ${tracks.size} track(s) to queue"
     }
 
     fun moveQueueItem(fromIdx: Int, toIdx: Int) {
@@ -567,18 +567,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         when {
             st.pointAMs == null -> {
                 _playback.value = st.copy(pointAMs = pos, pointBMs = null)
-                _toastMsg.value = "🔁 نقطه A ثبت شد — دوباره بزنید تا نقطه B قفل شود"
+                _toastMsg.value = "🔁 Point A set — tap again to lock Point B"
             }
             st.pointBMs == null -> {
                 val a = st.pointAMs
                 val b = if (pos > a + 500L) pos else (a + 3000L)
                 _playback.value = st.copy(pointBMs = b)
                 seekTo(a)
-                _toastMsg.value = "🔁 تکرار A↔B فعال شد"
+                _toastMsg.value = "🔁 A↔B Loop enabled"
             }
             else -> {
                 _playback.value = st.copy(pointAMs = null, pointBMs = null)
-                _toastMsg.value = "تکرار A↔B خاموش شد"
+                _toastMsg.value = "A↔B Loop off"
             }
         }
     }
@@ -588,12 +588,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         sleepJob?.cancel()
         if (minutes <= 0) {
             _playback.value = _playback.value.copy(sleepRemainingSec = 0)
-            _toastMsg.value = "تایمر خواب زمانی خاموش شد"
+            _toastMsg.value = "Sleep timer off"
             return
         }
         val totalSec = minutes.coerceAtMost(1440) * 60
         _playback.value = _playback.value.copy(sleepRemainingSec = totalSec, sleepSongsRemaining = 0)
-        _toastMsg.value = "🌙 تایمر خواب برای $minutes دقیقه تنظیم شد"
+        _toastMsg.value = "🌙 Sleep timer set for $minutes min"
         sleepJob = viewModelScope.launch {
             var rem = totalSec
             while (rem > 0) {
@@ -604,7 +604,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
             }
             exoPlayer?.pause()
             exoPlayer?.volume = 1f
-            _toastMsg.value = "🌙 تایمر خواب به پایان رسید و پخش متوقف شد"
+            _toastMsg.value = "🌙 Sleep timer finished — playback stopped"
         }
     }
 
@@ -612,12 +612,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         sleepJob?.cancel()
         val safe = count.coerceAtLeast(0)
         _playback.value = _playback.value.copy(sleepSongsRemaining = safe, sleepRemainingSec = 0)
-        _toastMsg.value = if (safe == 0) "توقف پس از آهنگ خاموش شد" else "🌙 پخش پس از اتمام $safe آهنگ متوقف می‌شود"
+        _toastMsg.value = if (safe == 0) "Stop-after-songs off" else "🌙 Stopping after $safe song(s)"
     }
 
     fun setKeepScreenOn(enabled: Boolean) {
         _playback.value = _playback.value.copy(keepScreenOn = enabled)
-        _toastMsg.value = if (enabled) "☀️ صفحه هنگام پخش روشن می‌ماند" else "خاموش شدن خودکار صفحه فعال شد"
+        _toastMsg.value = if (enabled) "☀️ Keep screen on enabled" else "Auto screen off restored"
     }
 
     fun setShakeToNext(enabled: Boolean) {
@@ -626,7 +626,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
             sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
                 sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
             }
-            _toastMsg.value = "📳 تکان دادن گوشی برای آهنگ بعدی فعال شد"
+            _toastMsg.value = "📳 Shake-to-next enabled"
         } else {
             sensorManager?.unregisterListener(this)
         }
@@ -648,10 +648,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
     fun addBookmarkAtCurrentPosition(note: String) {
         val track = _playback.value.currentTrack ?: return
         val pos = _playback.value.positionMs
-        val list = _bookmarks.value + AudioBookmark(positionMs = pos, note = note.ifBlank { "نشانک زمانی" }.trim())
+        val list = _bookmarks.value + AudioBookmark(positionMs = pos, note = note.ifBlank { "Bookmark" }.trim())
         _bookmarks.value = list.sortedBy { it.positionMs }
         persistBookmarks(track, _bookmarks.value)
-        _toastMsg.value = "🔖 نشانک در این لحظه ثبت شد"
+        _toastMsg.value = "🔖 Bookmark saved"
     }
 
     fun deleteBookmark(bm: AudioBookmark) {
@@ -679,7 +679,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
             _playback.value = _playback.value.copy(currentTrack = updated)
         }
         viewModelScope.launch(Dispatchers.IO) { MusicLibraryScanner.saveCache(getApplication(), _library.value) }
-        _toastMsg.value = "🏷️ تگ‌های آهنگ ذخیره شد"
+        _toastMsg.value = "🏷️ Track tags saved"
     }
 
     private fun applyTagOverrides(list: List<AudioTrackItem>): List<AudioTrackItem> = list.map { t ->
@@ -703,7 +703,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         _dsp.value = _dsp.value.copy(presetIndex = safe, bandGainsDb = preset.gainsDb)
         dspEngine.setAllBandGains(preset.gainsDb)
         saveDsp()
-        if (!silent) _toastMsg.value = "🎛️ پریست «${preset.name}» فعال شد"
+        if (!silent) _toastMsg.value = "🎛️ Preset \"${preset.name}\" applied"
     }
 
     fun saveCustomPreset(name: String) {
@@ -715,7 +715,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         val obj = JSONObject()
         copy.forEach { (k, v) -> obj.put(k, v.joinToString(",")) }
         prefs.edit().putString("custom_presets_json", obj.toString()).apply()
-        _toastMsg.value = "💾 پریست شخصی «$clean» ذخیره شد"
+        _toastMsg.value = "💾 Custom preset \"$clean\" saved"
     }
 
     fun applyCustomPreset(name: String) {
@@ -723,7 +723,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         _dsp.value = _dsp.value.copy(bandGainsDb = gains)
         dspEngine.setAllBandGains(gains)
         saveDsp()
-        _toastMsg.value = "🎛️ پریست شخصی «$name» اعمال شد"
+        _toastMsg.value = "🎛️ Custom preset \"$name\" applied"
     }
 
     fun lockCurrentPresetForCurrentSong() {
@@ -734,7 +734,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         val obj = JSONObject()
         copy.forEach { (k, v) -> obj.put(k, v) }
         prefs.edit().putString("per_song_eq", obj.toString()).apply()
-        _toastMsg.value = "🔒 پریست «${JetAudioPresets.all32[_dsp.value.presetIndex].name}» برای این آهنگ قفل شد"
+        _toastMsg.value = "🔒 Locked \"${JetAudioPresets.all32[_dsp.value.presetIndex].name}\" for this song"
     }
 
     fun setBandGain(bandIdx: Int, gainDb: Float) {
@@ -781,7 +781,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
             copy[clean] = emptyList()
             _playlists.value = copy
             persistPlaylists(copy)
-            _toastMsg.value = "📂 پلی‌لیست «$clean» ساخته شد"
+            _toastMsg.value = "📂 Playlist \"$clean\" created"
         }
     }
 
@@ -793,7 +793,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         copy[playlistName] = list
         _playlists.value = copy
         persistPlaylists(copy)
-        _toastMsg.value = "✅ ${tracks.size} آهنگ به پلی‌لیست «$playlistName» اضافه شد"
+        _toastMsg.value = "✅ Added ${tracks.size} track(s) to \"$playlistName\""
     }
 
     fun deletePlaylist(name: String) {
@@ -807,7 +807,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         val track = _playback.value.currentTrack ?: return
         prefs.edit().putString("lrc_${track.uri.toString().hashCode()}", rawText).apply()
         _lyrics.value = LrcParser.parse(rawText)
-        _toastMsg.value = "📝 متن آهنگ ذخیره شد"
+        _toastMsg.value = "📝 Lyrics saved"
     }
 
     private fun loadSavedLyricsFor(track: AudioTrackItem) {

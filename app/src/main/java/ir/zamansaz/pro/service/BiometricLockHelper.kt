@@ -25,7 +25,7 @@ object BiometricLockHelper {
             }
         })
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("ورود امن به زمان‌ساز پرو")
+            .setTitle("ورود امن به Zurvan")
             .setSubtitle("برای دسترسی به برنامه‌ها و ژورنال شخصی احراز هویت کنید")
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
             .build()

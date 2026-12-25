@@ -1,4 +1,4 @@
-# زمان‌ساز پرو (ZamanSaz Pro v4.0 APEX) — Native Android
+# Zurvan (v10.1 CINEMA PRO) — Native Android
 
 اپلیکیشن بومی اندروید (Kotlin + Jetpack Compose + Material 3 + Room + Glance + GitHub Actions) طراحی‌شده بر پایه جامع‌ترین فراتحلیل‌های علمی مدیریت زمان، روان‌شناسی تعلل‌ورزی، علوم اعصاب تمرکز و دسترسی‌های عمیق سیستم‌عامل اندروید.
 
@@ -20,5 +20,5 @@
 
 ## ساخت خودکار فایل APK در گیت‌هاب (بدون نیاز به Android Studio)
 1. این مخزن را روی GitHub خودتان آپلود (Push) کنید.
-2. وارد تب **Actions** شوید؛ ورک‌فلو `Build ZamanSaz Pro Android APK` به‌صورت خودکار فونت مدرن فارسی **وزیرمتن (Vazirmatn)** را دانلود و پروژه را کامپایل می‌کند.
-3. از بخش **Artifacts** فایل `ZamanSaz-Pro-Android-APK` را دانلود و روی گوشی اندروید خود نصب کنید.
+2. وارد تب **Actions** شوید؛ ورک‌فلو `Build Zurvan Android APK` به‌صورت خودکار فونت مدرن فارسی **وزیرمتن (Vazirmatn)** را دانلود و پروژه را کامپایل می‌کند.
+3. از بخش **Artifacts** فایل `Zurvan-Android-APK` را دانلود و روی گوشی اندروید خود نصب کنید.

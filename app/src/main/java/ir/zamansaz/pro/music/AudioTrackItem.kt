@@ -29,14 +29,14 @@ data class AudioTrackItem(
 }
 
 enum class MusicSortOrder(val label: String) {
-    DATE_ADDED("جدیدترین"),
-    TITLE("نام آهنگ"),
-    ARTIST("نام هنرمند"),
-    ALBUM("نام آلبوم"),
-    DURATION("مدت زمان"),
-    SIZE("حجم فایل"),
-    FOLDER("نام پوشه"),
-    MOST_PLAYED("پربازدیدترین")
+    DATE_ADDED("Newest"),
+    TITLE("Title"),
+    ARTIST("Artist"),
+    ALBUM("Album"),
+    DURATION("Duration"),
+    SIZE("File Size"),
+    FOLDER("Folder"),
+    MOST_PLAYED("Most Played")
 }
 
 data class AudioBookmark(
@@ -46,19 +46,19 @@ data class AudioBookmark(
 )
 
 enum class MusicRepeatMode(val label: String) {
-    OFF("تکرار خاموش"),
-    ALL("تکرار کل صف"),
-    ONE("تکرار همین آهنگ")
+    OFF("Repeat Off"),
+    ALL("Repeat All"),
+    ONE("Repeat One")
 }
 
 enum class ReverbRoom(val code: Short, val label: String) {
-    NONE(0, "خاموش"),
-    SMALL_ROOM(1, "اتاق کوچک"),
-    MEDIUM_ROOM(2, "اتاق متوسط"),
-    LARGE_ROOM(3, "اتاق بزرگ"),
-    MEDIUM_HALL(4, "تالار متوسط"),
-    LARGE_HALL(5, "تالار کنسرت"),
-    PLATE(6, "استودیو Plate")
+    NONE(0, "Off"),
+    SMALL_ROOM(1, "Small Room"),
+    MEDIUM_ROOM(2, "Medium Room"),
+    LARGE_ROOM(3, "Large Room"),
+    MEDIUM_HALL(4, "Medium Hall"),
+    LARGE_HALL(5, "Concert Hall"),
+    PLATE(6, "Studio Plate")
 }
 
 data class LrcLine(val timeMs: Long, val text: String)
@@ -124,37 +124,37 @@ object JetAudioPresets {
     }
 
     val all32: List<EqPreset20> = listOf(
-        EqPreset20("تخت (Flat)", curve(0f, 0f, 0f, 0f, 0f)),
-        EqPreset20("راک (Rock)", curve(5f, 3.5f, -1f, 3f, 5.5f)),
-        EqPreset20("پاپ (Pop)", curve(-1.5f, 2f, 4.5f, 3f, -1f)),
-        EqPreset20("جاز (Jazz)", curve(3.5f, 2f, -1.5f, 2.5f, 4f)),
-        EqPreset20("کلاسیک (Classic)", curve(4f, 3f, -1f, 2f, 4.5f)),
-        EqPreset20("وکال شفاف (Vocal)", curve(-3f, -1f, 4.5f, 5f, 1.5f)),
-        EqPreset20("بیس عمیق (X-Bass)", curve(8f, 6.5f, 1f, 0f, 1.5f)),
-        EqPreset20("تریبل شفاف (Treble)", curve(-1f, 0f, 1.5f, 5f, 7.5f)),
-        EqPreset20("الکترونیک (EDM)", curve(6.5f, 4.5f, -1f, 3.5f, 6f)),
-        EqPreset20("هیپ‌هاپ (Hip-Hop)", curve(7.5f, 5.5f, 0f, 2f, 3.5f)),
-        EqPreset20("آکوستیک (Acoustic)", curve(3f, 1.5f, 2f, 3.5f, 3f)),
-        EqPreset20("دنس (Dance)", curve(6f, 4f, 0f, 4f, 5f)),
-        EqPreset20("متال (Metal)", curve(5.5f, 4f, -3f, 4.5f, 6.5f)),
-        EqPreset20("لانژ (Lounge)", curve(-2f, 2.5f, 3.5f, 1.5f, 2.5f)),
-        EqPreset20("پیانو (Piano)", curve(2.5f, 1.5f, 2f, 3.5f, 4f)),
-        EqPreset20("ساب‌بیس (Sub-Bass)", curve(9f, 5.5f, -1f, 0f, 0.5f)),
-        EqPreset20("سافت راک (Soft Rock)", curve(2.5f, 1.5f, 0.5f, 2f, 3.5f)),
-        EqPreset20("آر اند بی (R&B)", curve(6f, 4f, -1f, 2.5f, 3.5f)),
-        EqPreset20("لاتین (Latin)", curve(4f, 1.5f, -1f, 2.5f, 4.5f)),
-        EqPreset20("تکنو (Techno)", curve(6.5f, 5f, -1.5f, 3.5f, 5.5f)),
-        EqPreset20("کلاب (Club)", curve(5f, 3.5f, 2f, 3f, 2.5f)),
-        EqPreset20("اجرای زنده (Live)", curve(-2f, 1.5f, 3.5f, 4f, 3.5f)),
-        EqPreset20("پارتی (Party)", curve(6f, 4f, 0f, 3.5f, 5.5f)),
-        EqPreset20("هدفون استودیو", curve(2.5f, 1f, 0f, 2.5f, 4f)),
-        EqPreset20("اسپیکر گوشی", curve(-2f, 3f, 4.5f, 4f, 2f)),
-        EqPreset20("کتاب صوتی (Audiobook)", curve(-5f, -1f, 5.5f, 4.5f, -2f)),
-        EqPreset20("پادکست (Podcast)", curve(-4f, 0f, 5f, 4f, 0f)),
-        EqPreset20("حالت شب (Night)", curve(-3f, 1f, 2f, 1f, -3f)),
-        EqPreset20("کریستال مستر", curve(2f, 1f, 0.5f, 4.5f, 7f)),
-        EqPreset20("استودیو مستر (Hi-Fi)", curve(3f, 1.5f, 0f, 2.5f, 4.5f)),
-        EqPreset20("وینیل گرم (Warm)", curve(4f, 3f, 1.5f, -1f, -2.5f)),
-        EqPreset20("سنتی و اصیل ایرانی", curve(2f, 1f, 3f, 4f, 3.5f))
+        EqPreset20("Flat", curve(0f, 0f, 0f, 0f, 0f)),
+        EqPreset20("Rock", curve(5f, 3.5f, -1f, 3f, 5.5f)),
+        EqPreset20("Pop", curve(-1.5f, 2f, 4.5f, 3f, -1f)),
+        EqPreset20("Jazz", curve(3.5f, 2f, -1.5f, 2.5f, 4f)),
+        EqPreset20("Classical", curve(4f, 3f, -1f, 2f, 4.5f)),
+        EqPreset20("Clear Vocal", curve(-3f, -1f, 4.5f, 5f, 1.5f)),
+        EqPreset20("Deep X-Bass", curve(8f, 6.5f, 1f, 0f, 1.5f)),
+        EqPreset20("Crisp Treble", curve(-1f, 0f, 1.5f, 5f, 7.5f)),
+        EqPreset20("EDM", curve(6.5f, 4.5f, -1f, 3.5f, 6f)),
+        EqPreset20("Hip-Hop", curve(7.5f, 5.5f, 0f, 2f, 3.5f)),
+        EqPreset20("Acoustic", curve(3f, 1.5f, 2f, 3.5f, 3f)),
+        EqPreset20("Dance", curve(6f, 4f, 0f, 4f, 5f)),
+        EqPreset20("Metal", curve(5.5f, 4f, -3f, 4.5f, 6.5f)),
+        EqPreset20("Lounge", curve(-2f, 2.5f, 3.5f, 1.5f, 2.5f)),
+        EqPreset20("Piano", curve(2.5f, 1.5f, 2f, 3.5f, 4f)),
+        EqPreset20("Sub-Bass", curve(9f, 5.5f, -1f, 0f, 0.5f)),
+        EqPreset20("Soft Rock", curve(2.5f, 1.5f, 0.5f, 2f, 3.5f)),
+        EqPreset20("R&B", curve(6f, 4f, -1f, 2.5f, 3.5f)),
+        EqPreset20("Latin", curve(4f, 1.5f, -1f, 2.5f, 4.5f)),
+        EqPreset20("Techno", curve(6.5f, 5f, -1.5f, 3.5f, 5.5f)),
+        EqPreset20("Club", curve(5f, 3.5f, 2f, 3f, 2.5f)),
+        EqPreset20("Live", curve(-2f, 1.5f, 3.5f, 4f, 3.5f)),
+        EqPreset20("Party", curve(6f, 4f, 0f, 3.5f, 5.5f)),
+        EqPreset20("Studio Headphones", curve(2.5f, 1f, 0f, 2.5f, 4f)),
+        EqPreset20("Phone Speaker", curve(-2f, 3f, 4.5f, 4f, 2f)),
+        EqPreset20("Audiobook", curve(-5f, -1f, 5.5f, 4.5f, -2f)),
+        EqPreset20("Podcast", curve(-4f, 0f, 5f, 4f, 0f)),
+        EqPreset20("Night Mode", curve(-3f, 1f, 2f, 1f, -3f)),
+        EqPreset20("Crystal Master", curve(2f, 1f, 0.5f, 4.5f, 7f)),
+        EqPreset20("Studio Master Hi-Fi", curve(3f, 1.5f, 0f, 2.5f, 4.5f)),
+        EqPreset20("Warm Vinyl", curve(4f, 3f, 1.5f, -1f, -2.5f)),
+        EqPreset20("Persian Traditional", curve(2f, 1f, 3f, 4f, 3.5f))
     )
 }

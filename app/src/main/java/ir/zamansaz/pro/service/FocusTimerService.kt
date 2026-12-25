@@ -14,12 +14,12 @@ class FocusTimerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val channelId = "zamansaz_focus_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(channelId, "تایمر تمرکز زمان‌ساز", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(channelId, "تایمر تمرکز Zurvan", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
-        val title = intent?.getStringExtra("title") ?: "اتاق تمرکز زمان‌ساز فعال است"
+        val title = intent?.getStringExtra("title") ?: "اتاق تمرکز Zurvan فعال است"
         val notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("زمان‌ساز پرو")
+            .setContentTitle("Zurvan")
             .setContentText(title)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setOngoing(true)

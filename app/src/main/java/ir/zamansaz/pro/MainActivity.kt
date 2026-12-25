@@ -20,6 +20,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -32,6 +34,7 @@ import ir.zamansaz.pro.ui.screens.*
 import ir.zamansaz.pro.ui.theme.TealDeep
 import ir.zamansaz.pro.ui.theme.TealNeon
 import ir.zamansaz.pro.ui.theme.ZamanSazTheme
+import ir.zamansaz.pro.video.VideoViewModel
 import ir.zamansaz.pro.viewmodel.FocusMode
 import ir.zamansaz.pro.viewmodel.PlannerViewModel
 
@@ -49,6 +52,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             val vm: PlannerViewModel = viewModel()
             val musicVm: MusicViewModel = viewModel()
+            val videoVm: VideoViewModel = viewModel()
             val dark by vm.darkTheme.collectAsState()
             val dynamic by vm.dynamicColor.collectAsState()
             val biometricEnabled by vm.biometricEnabled.collectAsState()
@@ -76,7 +80,7 @@ class MainActivity : FragmentActivity() {
                         ) {
                             Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.height(16.dp))
-                            Text("زمان‌ساز پرو قفل است", style = MaterialTheme.typography.titleLarge)
+                            Text("Zurvan قفل است", style = MaterialTheme.typography.titleLarge)
                             Spacer(Modifier.height(12.dp))
                             Button(onClick = {
                                 BiometricLockHelper.authenticate(this@MainActivity, onSuccess = { unlocked = true }, onFailure = {})
@@ -84,7 +88,7 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 } else {
-                    ZamanSazRoot(vm = vm, musicVm = musicVm, initialTab = initialTab)
+                    ZamanSazRoot(vm = vm, musicVm = musicVm, videoVm = videoVm, initialTab = initialTab)
                 }
             }
         }
@@ -93,9 +97,15 @@ class MainActivity : FragmentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ZamanSazRoot(vm: PlannerViewModel, musicVm: MusicViewModel, initialTab: Int = 0) {
+fun ZamanSazRoot(
+    vm: PlannerViewModel,
+    musicVm: MusicViewModel,
+    videoVm: VideoViewModel,
+    initialTab: Int = 0
+) {
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(initialTab) }
+    var mediaSubTab by remember { mutableIntStateOf(0) } // 0: موزیک (Sonic Ultra), 1: ویدیو (Cinema Pro)
     var showShutdown by remember { mutableStateOf(false) }
     val statusMsg by vm.statusMessage.collectAsState()
     val musicToast by musicVm.toastMsg.collectAsState()
@@ -180,7 +190,19 @@ fun ZamanSazRoot(vm: PlannerViewModel, musicVm: MusicViewModel, initialTab: Int 
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text("زمان‌ساز پرو", style = MaterialTheme.typography.titleLarge) },
+                title = { Text("Zurvan", style = MaterialTheme.typography.titleLarge) },
+                navigationIcon = {
+                    IconButton(onClick = {
+                        tab = 4
+                        mediaSubTab = 1
+                    }) {
+                        Icon(
+                            Icons.Rounded.Movie,
+                            contentDescription = "ویدیوپلیر سینمایی",
+                            tint = if (tab == 4 && mediaSubTab == 1) TealNeon else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                },
                 actions = {
                     IconButton(onClick = { launchPersianVoiceCapture() }) {
                         Icon(Icons.Rounded.Mic, contentDescription = "ثبت صوتی فارسی")
@@ -191,13 +213,17 @@ fun ZamanSazRoot(vm: PlannerViewModel, musicVm: MusicViewModel, initialTab: Int 
         },
         bottomBar = {
             Column {
-                // Persistent Mini-Player Bar when music is active and user is browsing planner tabs
+                // Persistent Mini-Player Bar when music is active and user is outside the music screen
                 val activeTrack = musicPlayback.currentTrack
-                if (activeTrack != null && tab != 4) {
+                if (activeTrack != null && !(tab == 4 && mediaSubTab == 0)) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Surface(
                         color = TealDeep.copy(alpha = 0.25f),
                         shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-                        modifier = Modifier.fillMaxWidth().clickable { tab = 4 }
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            tab = 4
+                            mediaSubTab = 0
+                        }
                     ) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
@@ -217,6 +243,7 @@ fun ZamanSazRoot(vm: PlannerViewModel, musicVm: MusicViewModel, initialTab: Int 
                             }
                         }
                     }
+                    }
                 }
 
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
@@ -225,7 +252,7 @@ fun ZamanSazRoot(vm: PlannerViewModel, musicVm: MusicViewModel, initialTab: Int 
                         Triple("تقویم", Icons.Rounded.CalendarMonth, 1),
                         Triple("ماتریس", Icons.Rounded.GridView, 2),
                         Triple("تمرکز", Icons.Rounded.Timer, 3),
-                        Triple("موزیک", Icons.Rounded.Headphones, 4),
+                        Triple("رسانه", Icons.Rounded.PlayCircle, 4),
                         Triple("تعادل", Icons.Rounded.Tune, 5)
                     )
                     items.forEach { (label, icon, idx) ->
@@ -254,10 +281,40 @@ fun ZamanSazRoot(vm: PlannerViewModel, musicVm: MusicViewModel, initialTab: Int 
                     onVoiceCapture = { launchPersianVoiceCapture() }
                 )
                 3 -> FocusScreen(vm)
-                4 -> MusicScreen(musicVm = musicVm)
+                4 -> CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Column(Modifier.fillMaxSize()) {
+                    // Media Hub Switcher: Audiophile Music (Sonic Ultra) <-> Cinema Video (PotPlayer + FFmpeg)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = mediaSubTab == 0,
+                            onClick = { mediaSubTab = 0 },
+                            label = { Text("🎧 Music (Sonic Ultra)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = mediaSubTab == 1,
+                            onClick = { mediaSubTab = 1 },
+                            label = { Text("🎬 Video (Cinema Pro)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Box(Modifier.weight(1f)) {
+                        if (mediaSubTab == 0) {
+                            MusicScreen(musicVm = musicVm)
+                        } else {
+                            VideoLibraryScreen(videoVm = videoVm)
+                        }
+                    }
+                }
+                }
                 5 -> AnalyticsAndSettingsScreen(
                     vm = vm,
-                    onExportBackup = { exportBackupLauncher.launch("zamansaz_pro_backup.json") },
+                    onExportBackup = { exportBackupLauncher.launch("zurvan_backup.json") },
                     onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain")) }
                 )
             }

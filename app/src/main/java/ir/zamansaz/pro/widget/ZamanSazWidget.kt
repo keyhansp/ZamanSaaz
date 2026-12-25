@@ -28,7 +28,7 @@ class ZamanSazWidget : GlanceAppWidget() {
                 .padding(14.dp)
         ) {
             Text(
-                text = "زمان‌ساز پرو",
+                text = "Zurvan",
                 style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 15.sp, color = GlanceTheme.colors.primary)
             )
             Spacer(modifier = GlanceModifier.height(4.dp))

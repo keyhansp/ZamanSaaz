@@ -17,7 +17,7 @@ class QuickCaptureTileService : TileService() {
         super.onStartListening()
         qsTile?.apply {
             state = Tile.STATE_ACTIVE
-            label = "ثبت سریع زمان‌ساز"
+            label = "ثبت سریع Zurvan"
             updateTile()
         }
     }

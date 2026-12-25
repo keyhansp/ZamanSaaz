@@ -16,7 +16,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 
 object MusicLibraryScanner {
-    private val artCache = object : LruCache<String, Bitmap>(24) {}
+    private val artCache = object : LruCache<String, Bitmap>(32) {}
+    private val thumbCache = object : LruCache<String, Bitmap>(120) {}
     private const val CACHE_FILE = "sonic_library_cache_v9.json"
 
     fun loadCache(context: Context): List<AudioTrackItem> {
@@ -31,11 +32,11 @@ object MusicLibraryScanner {
                     AudioTrackItem(
                         id = o.optLong("id", i.toLong()),
                         uri = Uri.parse(o.getString("uri")),
-                        title = o.optString("title", "آهنگ بدون نام"),
-                        artist = o.optString("artist", "هنرمند ناشناس"),
-                        album = o.optString("album", "آلبوم نامشخص"),
-                        folderName = o.optString("folderName", "حافظه داخلی"),
-                        folderPath = o.optString("folderPath", "حافظه داخلی"),
+                        title = o.optString("title", "Untitled Track"),
+                        artist = o.optString("artist", "Unknown Artist"),
+                        album = o.optString("album", "Unknown Album"),
+                        folderName = o.optString("folderName", "Internal Storage"),
+                        folderPath = o.optString("folderPath", "Internal Storage"),
                         durationMs = o.optLong("durationMs", 0L),
                         sizeBytes = o.optLong("sizeBytes", 0L),
                         mimeType = o.optString("mimeType", "audio/mpeg"),
@@ -129,11 +130,11 @@ object MusicLibraryScanner {
                     if (duration < 4000L) continue
                     val id = cursor.getLong(idCol)
                     val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-                    val title = cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "آهنگ بدون نام"
+                    val title = cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "Untitled Track"
                     val artistRaw = cursor.getString(artistCol)
-                    val artist = if (artistRaw.isNullOrBlank() || artistRaw == "<unknown>") "هنرمند ناشناس" else artistRaw
+                    val artist = if (artistRaw.isNullOrBlank() || artistRaw == "<unknown>") "Unknown Artist" else artistRaw
                     val albumRaw = cursor.getString(albumCol)
-                    val album = if (albumRaw.isNullOrBlank() || albumRaw == "<unknown>") "آلبوم نامشخص" else albumRaw
+                    val album = if (albumRaw.isNullOrBlank() || albumRaw == "<unknown>") "Unknown Album" else albumRaw
                     val size = cursor.getLong(sizeCol)
                     val mime = cursor.getString(mimeCol) ?: "audio/mpeg"
                     val dateAdded = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
@@ -142,10 +143,10 @@ object MusicLibraryScanner {
                     val folderPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         rawPath.trimEnd('/')
                     } else {
-                        File(rawPath).parent ?: "حافظه داخلی"
-                    }.ifBlank { "حافظه داخلی" }
+                        File(rawPath).parent ?: "Internal Storage"
+                    }.ifBlank { "Internal Storage" }
 
-                    val folderName = folderPath.substringAfterLast('/').ifBlank { "حافظه داخلی" }
+                    val folderName = folderPath.substringAfterLast('/').ifBlank { "Internal Storage" }
                     val approxBitrate = if (duration > 0L) ((size * 8L) / duration).toInt() else 0
 
                     result.add(
@@ -172,7 +173,7 @@ object MusicLibraryScanner {
     }
 
     fun inspectSingleUri(context: Context, uri: Uri): AudioTrackItem {
-        var displayName = "فایل صوتی انتخابی"
+        var displayName = "Selected Audio"
         var sizeBytes = 0L
         try {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
@@ -185,8 +186,8 @@ object MusicLibraryScanner {
         }
 
         var title = displayName
-        var artist = "هنرمند ناشناس"
-        var album = "فایل مستقیم"
+        var artist = "Unknown Artist"
+        var album = "Direct File"
         var durationMs = 0L
         var bitrateKbps = 0
         var sampleRateHz = 0
@@ -214,8 +215,8 @@ object MusicLibraryScanner {
             title = title,
             artist = artist,
             album = album,
-            folderName = "فایل‌های مستقیم",
-            folderPath = uri.path ?: "فایل انتخابی",
+            folderName = "Direct Files",
+            folderPath = uri.path ?: "Selected File",
             durationMs = durationMs,
             sizeBytes = sizeBytes,
             mimeType = mime,
@@ -236,6 +237,40 @@ object MusicLibraryScanner {
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             if (bmp != null) artCache.put(key, bmp)
             bmp
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { mmr.release() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Fast, memory-efficient 128x128 album cover loader for song rows in Library & Queue lists.
+     */
+    fun loadTrackThumbnail(context: Context, uri: Uri): Bitmap? {
+        val key = uri.toString()
+        thumbCache.get(key)?.let { return it }
+        artCache.get(key)?.let { full ->
+            val scaled = Bitmap.createScaledBitmap(full, 128, 128, true)
+            thumbCache.put(key, scaled)
+            return scaled
+        }
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(context, uri)
+            val bytes = mmr.embeddedPicture ?: return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while ((bounds.outWidth / sample) > 256 && (bounds.outHeight / sample) > 256) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+            val scaled = Bitmap.createScaledBitmap(decoded, 128, 128, true)
+            if (scaled != decoded) decoded.recycle()
+            thumbCache.put(key, scaled)
+            scaled
         } catch (_: Exception) {
             null
         } finally {

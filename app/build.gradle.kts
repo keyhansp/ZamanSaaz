@@ -13,8 +13,8 @@ android {
         applicationId = "ir.zamansaz.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "9.0.0-SONIC-ULTRA"
+        versionCode = 12
+        versionName = "10.2.0-ZURVAN"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -68,9 +68,13 @@ dependencies {
     // WorkManager for Background Rollover & Reminders
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
-    // AndroidX Media3 ExoPlayer + MediaSession (jetAudio/Poweramp/Musicolet-class Music Engine)
-    val media3Version = "1.4.1"
+    // AndroidX Media3 ExoPlayer + MediaSession + UI + HLS/DASH + Universal FFmpeg All-Codec Decoder
+    val media3Version = "1.5.0"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
+    implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
 }

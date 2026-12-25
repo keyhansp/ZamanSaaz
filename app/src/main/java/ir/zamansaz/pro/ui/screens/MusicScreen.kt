@@ -1,6 +1,8 @@
 package ir.zamansaz.pro.ui.screens
 
 import android.Manifest
+import android.graphics.Bitmap
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,6 +34,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -42,18 +46,26 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import ir.zamansaz.pro.music.*
 import ir.zamansaz.pro.ui.theme.*
-import ir.zamansaz.pro.util.JalaliDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private fun formatDurationMs(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
     val mins = totalSec / 60L
     val secs = totalSec % 60L
-    return JalaliDate.toPersianDigits("${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}")
+    return "${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
 }
 
 @Composable
 fun MusicScreen(musicVm: MusicViewModel) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+    MusicScreenContent(musicVm)
+    }
+}
+
+@Composable
+private fun MusicScreenContent(musicVm: MusicViewModel) {
     val context = LocalContext.current
     val view = LocalView.current
 
@@ -126,10 +138,10 @@ fun MusicScreen(musicVm: MusicViewModel) {
         ) {
             items(
                 listOf(
-                    0 to "🎧 پخش‌کننده",
-                    1 to "🎛️ اکولایزر و DSP",
-                    2 to "📚 کتابخانه (${JalaliDate.toPersianDigits(library.size)})",
-                    3 to "🎶 صف‌ها و متن"
+                    0 to "🎧 Player",
+                    1 to "🎛️ EQ & DSP",
+                    2 to "📚 Library (${library.size})",
+                    3 to "🎶 Queues & Lyrics"
                 )
             ) { (idx, title) ->
                 FilterChip(
@@ -201,12 +213,12 @@ fun MusicScreen(musicVm: MusicViewModel) {
         var customMin by remember { mutableStateOf("45") }
         AlertDialog(
             onDismissRequest = { showSleepDialog = false },
-            title = { Text("🌙 تایمر خواب دوحالته (زمانی + تعداد آهنگ)") },
+            title = { Text("🌙 Dual Sleep Timer (Time + Song Count)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("حالت ۱ — توقف بر اساس زمان (با محو تدریجی):", style = MaterialTheme.typography.labelLarge)
+                    Text("Mode 1 — Stop by Time (with fade-out):", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(0 to "خاموش", 15 to "۱۵ د", 30 to "۳۰ د", 60 to "۱ س", 120 to "۲ س").forEach { (m, lbl) ->
+                        listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "1h", 120 to "2h").forEach { (m, lbl) ->
                             FilledTonalButton(
                                 onClick = { musicVm.setSleepTimerMinutes(m); showSleepDialog = false },
                                 modifier = Modifier.weight(1f),
@@ -218,28 +230,28 @@ fun MusicScreen(musicVm: MusicViewModel) {
                         OutlinedTextField(
                             value = customMin,
                             onValueChange = { customMin = it.filter { c -> c.isDigit() } },
-                            label = { Text("دقیقه دلخواه (تا ۱۴۴۰)") },
+                            label = { Text("Custom minutes (up to 1440)") },
                             modifier = Modifier.weight(1f),
                             singleLine = true
                         )
                         Button(onClick = {
                             musicVm.setSleepTimerMinutes(customMin.toIntOrNull() ?: 30)
                             showSleepDialog = false
-                        }) { Text("تنظیم") }
+                        }) { Text("Set") }
                     }
-                    Text("حالت ۲ — توقف پس از اتمام N آهنگ (Musicolet):", style = MaterialTheme.typography.labelLarge)
+                    Text("Mode 2 — Stop after N songs (Musicolet):", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         listOf(1, 2, 3, 5, 10).forEach { n ->
                             OutlinedButton(
                                 onClick = { musicVm.setSleepAfterSongs(n); showSleepDialog = false },
                                 modifier = Modifier.weight(1f),
                                 contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
-                            ) { Text("${JalaliDate.toPersianDigits(n)} آهنگ", fontSize = 10.sp, maxLines = 1) }
+                            ) { Text("$n songs", fontSize = 10.sp, maxLines = 1) }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showSleepDialog = false }) { Text("بستن") } }
+            confirmButton = { TextButton(onClick = { showSleepDialog = false }) { Text("Close") } }
         )
     }
 
@@ -248,12 +260,12 @@ fun MusicScreen(musicVm: MusicViewModel) {
         var bmNote by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showBookmarkDialog = false },
-            title = { Text("🔖 ثبت نشانک زمانی در ${formatDurationMs(playback.positionMs)}") },
+            title = { Text("🔖 Add Bookmark at ${formatDurationMs(playback.positionMs)}") },
             text = {
                 OutlinedTextField(
                     value = bmNote,
                     onValueChange = { bmNote = it },
-                    label = { Text("یادداشت (مثلاً: سولو گیتار / نکته مهم پادکست)") },
+                    label = { Text("Note (e.g. Guitar solo / Key moment)") },
                     singleLine = true
                 )
             },
@@ -261,9 +273,9 @@ fun MusicScreen(musicVm: MusicViewModel) {
                 Button(onClick = {
                     musicVm.addBookmarkAtCurrentPosition(bmNote)
                     showBookmarkDialog = false
-                }) { Text("ثبت نشانک") }
+                }) { Text("Save") }
             },
-            dismissButton = { TextButton(onClick = { showBookmarkDialog = false }) { Text("انصراف") } }
+            dismissButton = { TextButton(onClick = { showBookmarkDialog = false }) { Text("Cancel") } }
         )
     }
 
@@ -275,21 +287,21 @@ fun MusicScreen(musicVm: MusicViewModel) {
         var editAlbum by remember(t) { mutableStateOf(t?.album ?: "") }
         AlertDialog(
             onDismissRequest = { showTagInfoDialog = false },
-            title = { Text("🏷️ ویرایشگر تگ و مشخصات فنی فایل") },
+            title = { Text("🏷️ Tag Editor & Audio Info") },
             text = {
                 if (t == null) {
-                    Text("هنوز آهنگی در حال پخش نیست.")
+                    Text("No track currently playing.")
                 } else {
                     val mb = String.format("%.2f", t.sizeBytes / (1024f * 1024f))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("عنوان آهنگ") }, singleLine = true)
-                        OutlinedTextField(value = editArtist, onValueChange = { editArtist = it }, label = { Text("نام هنرمند") }, singleLine = true)
-                        OutlinedTextField(value = editAlbum, onValueChange = { editAlbum = it }, label = { Text("نام آلبوم") }, singleLine = true)
+                        OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("Track Title") }, singleLine = true)
+                        OutlinedTextField(value = editArtist, onValueChange = { editArtist = it }, label = { Text("Artist") }, singleLine = true)
+                        OutlinedTextField(value = editAlbum, onValueChange = { editAlbum = it }, label = { Text("Album") }, singleLine = true)
                         Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("فرمت: ${t.formatBadge} (${t.mimeType})", style = MaterialTheme.typography.labelSmall)
-                                Text("بیت‌ریت: ${JalaliDate.toPersianDigits(t.bitrateKbps)} kbps • حجم: ${JalaliDate.toPersianDigits(mb)} MB", style = MaterialTheme.typography.labelSmall)
-                                Text("پوشه: ${t.folderPath}", style = MaterialTheme.typography.labelSmall)
+                                Text("Format: ${t.formatBadge} (${t.mimeType})", style = MaterialTheme.typography.labelSmall)
+                                Text("Bitrate: ${t.bitrateKbps} kbps • Size: $mb MB", style = MaterialTheme.typography.labelSmall)
+                                Text("Folder: ${t.folderPath}", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -300,10 +312,10 @@ fun MusicScreen(musicVm: MusicViewModel) {
                     Button(onClick = {
                         musicVm.updateTrackTags(t, editTitle, editArtist, editAlbum)
                         showTagInfoDialog = false
-                    }) { Text("ذخیره تگ‌ها") }
+                    }) { Text("Save Tags") }
                 }
             },
-            dismissButton = { TextButton(onClick = { showTagInfoDialog = false }) { Text("بستن") } }
+            dismissButton = { TextButton(onClick = { showTagInfoDialog = false }) { Text("Close") } }
         )
     }
 
@@ -312,17 +324,17 @@ fun MusicScreen(musicVm: MusicViewModel) {
         var presetName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showSaveCustomPresetDialog = false },
-            title = { Text("💾 ذخیره پریست اکولایزر شخصی") },
+            title = { Text("💾 Save Custom EQ Preset") },
             text = {
-                OutlinedTextField(value = presetName, onValueChange = { presetName = it }, label = { Text("نام پریست (مثلاً: هدفون سونی من)") }, singleLine = true)
+                OutlinedTextField(value = presetName, onValueChange = { presetName = it }, label = { Text("Preset name (e.g. My Sony Headphones)") }, singleLine = true)
             },
             confirmButton = {
                 Button(onClick = {
                     musicVm.saveCustomPreset(presetName)
                     showSaveCustomPresetDialog = false
-                }) { Text("ذخیره") }
+                }) { Text("Save") }
             },
-            dismissButton = { TextButton(onClick = { showSaveCustomPresetDialog = false }) { Text("انصراف") } }
+            dismissButton = { TextButton(onClick = { showSaveCustomPresetDialog = false }) { Text("Cancel") } }
         )
     }
 
@@ -331,19 +343,19 @@ fun MusicScreen(musicVm: MusicViewModel) {
         var rawLrc by remember { mutableStateOf(lyrics.joinToString("\n") { it.text }) }
         AlertDialog(
             onDismissRequest = { showLyricsEditor = false },
-            title = { Text("📝 ثبت یا ویرایش متن آهنگ (LRC / ساده)") },
+            title = { Text("📝 Edit Lyrics (Synced LRC / Plain)") },
             text = {
                 OutlinedTextField(
                     value = rawLrc,
                     onValueChange = { rawLrc = it },
-                    label = { Text("متن ساده یا [00:15.00] متن همگام...") },
+                    label = { Text("Plain lyrics or [00:15.00] synced LRC...") },
                     modifier = Modifier.fillMaxWidth().height(200.dp)
                 )
             },
             confirmButton = {
-                Button(onClick = { musicVm.saveLyricsForCurrentTrack(rawLrc); showLyricsEditor = false }) { Text("ذخیره متن") }
+                Button(onClick = { musicVm.saveLyricsForCurrentTrack(rawLrc); showLyricsEditor = false }) { Text("Save Lyrics") }
             },
-            dismissButton = { TextButton(onClick = { showLyricsEditor = false }) { Text("انصراف") } }
+            dismissButton = { TextButton(onClick = { showLyricsEditor = false }) { Text("Cancel") } }
         )
     }
 
@@ -351,11 +363,11 @@ fun MusicScreen(musicVm: MusicViewModel) {
     if (tracksToAddToPlaylist.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { tracksToAddToPlaylist = emptyList() },
-            title = { Text("📂 افزودن ${JalaliDate.toPersianDigits(tracksToAddToPlaylist.size)} آهنگ به پلی‌لیست") },
+            title = { Text("📂 Add ${tracksToAddToPlaylist.size} Track(s) to Playlist") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (playlists.isEmpty()) {
-                        Text("هنوز پلی‌لیستی نساخته‌اید.", style = MaterialTheme.typography.bodyMedium)
+                        Text("No playlists created yet.", style = MaterialTheme.typography.bodyMedium)
                     } else {
                         playlists.keys.forEach { name ->
                             FilledTonalButton(
@@ -370,10 +382,10 @@ fun MusicScreen(musicVm: MusicViewModel) {
                     OutlinedButton(
                         onClick = { tracksToAddToPlaylist = emptyList(); showNewPlaylistDialog = true },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("+ ساخت پلی‌لیست جدید") }
+                    ) { Text("+ New Playlist") }
                 }
             },
-            confirmButton = { TextButton(onClick = { tracksToAddToPlaylist = emptyList() }) { Text("بستن") } }
+            confirmButton = { TextButton(onClick = { tracksToAddToPlaylist = emptyList() }) { Text("Close") } }
         )
     }
 
@@ -381,14 +393,14 @@ fun MusicScreen(musicVm: MusicViewModel) {
         var plName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showNewPlaylistDialog = false },
-            title = { Text("📂 ساخت پلی‌لیست جدید") },
+            title = { Text("📂 Create New Playlist") },
             text = {
-                OutlinedTextField(value = plName, onValueChange = { plName = it }, label = { Text("نام پلی‌لیست (مثلاً: تمرکز عمیق)") }, singleLine = true)
+                OutlinedTextField(value = plName, onValueChange = { plName = it }, label = { Text("Playlist name (e.g. Deep Focus)") }, singleLine = true)
             },
             confirmButton = {
-                Button(onClick = { musicVm.createPlaylist(plName); showNewPlaylistDialog = false }) { Text("ایجاد") }
+                Button(onClick = { musicVm.createPlaylist(plName); showNewPlaylistDialog = false }) { Text("Create") }
             },
-            dismissButton = { TextButton(onClick = { showNewPlaylistDialog = false }) { Text("انصراف") } }
+            dismissButton = { TextButton(onClick = { showNewPlaylistDialog = false }) { Text("Cancel") } }
         )
     }
 }
@@ -451,7 +463,7 @@ private fun NowPlayingTab(
                         if (playback.currentAlbumArt != null) {
                             Image(
                                 bitmap = playback.currentAlbumArt.asImageBitmap(),
-                                contentDescription = "کاور آلبوم",
+                                contentDescription = "Album Art",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -472,7 +484,7 @@ private fun NowPlayingTab(
                             color = Color.Black.copy(alpha = 0.5f),
                             modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp)
                         ) {
-                            Text("↔ کشیدن کاور = آهنگ بعدی/قبلی", modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), color = Color.White.copy(alpha = 0.8f), fontSize = 9.sp)
+                            Text("↔ Swipe cover = Next / Previous", modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), color = Color.White.copy(alpha = 0.8f), fontSize = 9.sp)
                         }
                     }
 
@@ -490,9 +502,9 @@ private fun NowPlayingTab(
 
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(track?.title ?: "موزیک‌پلیر حرفه‌ای SONIC ULTRA", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(track?.title ?: "Zurvan Sonic Ultra", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                track?.let { "${it.artist} • ${it.album}" } ?: "از «کتابخانه» یا «انتخاب فایل» آهنگ باز کنید",
+                                track?.let { "${it.artist} • ${it.album}" } ?: "Open tracks from Library or + Open File",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -503,7 +515,7 @@ private fun NowPlayingTab(
                             IconButton(onClick = { musicVm.toggleFavorite(track) }) {
                                 Icon(
                                     if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    contentDescription = "علاقه‌مندی",
+                                    contentDescription = "Favorite",
                                     tint = if (isFavorite) RoseAlert else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -512,8 +524,8 @@ private fun NowPlayingTab(
 
                     if (track == null) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(onClick = onOpenLibrary, modifier = Modifier.weight(1f)) { Text("📚 کتابخانه گوشی", fontSize = 12.sp) }
-                            FilledTonalButton(onClick = onPickFiles, modifier = Modifier.weight(1f)) { Text("+ انتخاب فایل", fontSize = 12.sp) }
+                            Button(onClick = onOpenLibrary, modifier = Modifier.weight(1f)) { Text("📚 Library", fontSize = 12.sp) }
+                            FilledTonalButton(onClick = onPickFiles, modifier = Modifier.weight(1f)) { Text("+ Open File", fontSize = 12.sp) }
                         }
                     }
 
@@ -533,19 +545,19 @@ private fun NowPlayingTab(
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { musicVm.toggleShuffle() }) {
-                            Icon(Icons.Rounded.Shuffle, "تصادفی", tint = if (playback.shuffleEnabled) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Rounded.Shuffle, "Shuffle", tint = if (playback.shuffleEnabled) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        IconButton(onClick = { musicVm.prevTrack() }) { Icon(Icons.Rounded.SkipPrevious, "قبلی", Modifier.size(30.dp)) }
-                        IconButton(onClick = { musicVm.skipBackward() }) { Icon(Icons.Rounded.Replay10, "عقب", Modifier.size(26.dp)) }
+                        IconButton(onClick = { musicVm.prevTrack() }) { Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(30.dp)) }
+                        IconButton(onClick = { musicVm.skipBackward() }) { Icon(Icons.Rounded.Replay10, "Rewind", Modifier.size(26.dp)) }
                         FilledIconButton(
                             onClick = { musicVm.togglePlayPause() },
                             modifier = Modifier.size(62.dp),
                             colors = IconButtonDefaults.filledIconButtonColors(containerColor = TealDeep, contentColor = Color.White)
                         ) {
-                            Icon(if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "پخش/توقف", Modifier.size(36.dp))
+                            Icon(if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", Modifier.size(36.dp))
                         }
-                        IconButton(onClick = { musicVm.skipForward() }) { Icon(Icons.Rounded.Forward10, "جلو", Modifier.size(26.dp)) }
-                        IconButton(onClick = { musicVm.nextTrack() }) { Icon(Icons.Rounded.SkipNext, "بعدی", Modifier.size(30.dp)) }
+                        IconButton(onClick = { musicVm.skipForward() }) { Icon(Icons.Rounded.Forward10, "Forward", Modifier.size(26.dp)) }
+                        IconButton(onClick = { musicVm.nextTrack() }) { Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(30.dp)) }
                         IconButton(onClick = { musicVm.cycleRepeatMode() }) {
                             Icon(
                                 if (playback.repeatMode == MusicRepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
@@ -557,8 +569,8 @@ private fun NowPlayingTab(
 
                     Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("🎛️ ${if (dsp.masterEnabled) JetAudioPresets.all32[dsp.presetIndex].name else "DSP خاموش"}", style = MaterialTheme.typography.labelSmall, color = TealNeon, fontWeight = FontWeight.Bold)
-                            Text("سرعت ${JalaliDate.toPersianDigits((dsp.speed * 100).roundToInt())}٪ • گام ${if (dsp.pitchSemitones >= 0) "+" else ""}${JalaliDate.toPersianDigits(dsp.pitchSemitones)}", style = MaterialTheme.typography.labelSmall)
+                            Text("🎛️ ${if (dsp.masterEnabled) JetAudioPresets.all32[dsp.presetIndex].name else "DSP Off"}", style = MaterialTheme.typography.labelSmall, color = TealNeon, fontWeight = FontWeight.Bold)
+                            Text("Speed ${(dsp.speed * 100).roundToInt()}% • Pitch ${if (dsp.pitchSemitones >= 0) "+" else ""}${dsp.pitchSemitones}", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -571,17 +583,17 @@ private fun NowPlayingTab(
                 item { FilterChip(selected = playback.pointAMs != null, onClick = { musicVm.toggleABRepeat() }, label = { Text("🔁 A↔B", fontSize = 11.sp) }) }
                 item {
                     val sleepLabel = when {
-                        playback.sleepRemainingSec > 0 -> "🌙 ${JalaliDate.toPersianDigits(playback.sleepRemainingSec / 60)}:${JalaliDate.toPersianDigits((playback.sleepRemainingSec % 60).toString().padStart(2, '0'))}"
-                        playback.sleepSongsRemaining > 0 -> "🌙 ${JalaliDate.toPersianDigits(playback.sleepSongsRemaining)} آهنگ"
-                        else -> "🌙 تایمر خواب"
+                        playback.sleepRemainingSec > 0 -> "🌙 ${playback.sleepRemainingSec / 60}:${(playback.sleepRemainingSec % 60.toString().padStart(2, '0'))}"
+                        playback.sleepSongsRemaining > 0 -> "🌙 ${playback.sleepSongsRemaining} songs"
+                        else -> "🌙 Sleep Timer"
                     }
                     FilterChip(selected = playback.sleepRemainingSec > 0 || playback.sleepSongsRemaining > 0, onClick = onOpenSleep, label = { Text(sleepLabel, fontSize = 11.sp) })
                 }
-                item { AssistChip(onClick = onOpenBookmark, label = { Text("🔖 نشانک زمانی", fontSize = 11.sp) }) }
-                item { FilterChip(selected = playback.shakeToNext, onClick = { musicVm.setShakeToNext(!playback.shakeToNext) }, label = { Text("📳 تکان = بعدی", fontSize = 11.sp) }) }
-                item { FilterChip(selected = playback.keepScreenOn, onClick = { musicVm.setKeepScreenOn(!playback.keepScreenOn) }, label = { Text("☀️ صفحه روشن", fontSize = 11.sp) }) }
-                item { AssistChip(onClick = onAddToPlaylist, label = { Text("📂 پلی‌لیست", fontSize = 11.sp) }) }
-                item { AssistChip(onClick = onOpenTagInfo, label = { Text("🏷️ تگ و اطلاعات", fontSize = 11.sp) }) }
+                item { AssistChip(onClick = onOpenBookmark, label = { Text("🔖 Bookmark", fontSize = 11.sp) }) }
+                item { FilterChip(selected = playback.shakeToNext, onClick = { musicVm.setShakeToNext(!playback.shakeToNext) }, label = { Text("📳 Shake=Next", fontSize = 11.sp) }) }
+                item { FilterChip(selected = playback.keepScreenOn, onClick = { musicVm.setKeepScreenOn(!playback.keepScreenOn) }, label = { Text("☀️ Keep On", fontSize = 11.sp) }) }
+                item { AssistChip(onClick = onAddToPlaylist, label = { Text("📂 Playlist", fontSize = 11.sp) }) }
+                item { AssistChip(onClick = onOpenTagInfo, label = { Text("🏷️ Tags & Info", fontSize = 11.sp) }) }
             }
         }
 
@@ -590,7 +602,7 @@ private fun NowPlayingTab(
             item {
                 Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("🔖 نشانک‌های زمانی این آهنگ", style = MaterialTheme.typography.titleMedium)
+                        Text("🔖 Track Bookmarks", style = MaterialTheme.typography.titleMedium)
                         bookmarks.forEach { bm ->
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant).clickable { musicVm.seekTo(bm.positionMs) }.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -629,21 +641,21 @@ private fun EqualizerDspTab(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("🎛️ اکولایزر ۲۰ بانده + Preamp (jetAudio & Poweramp)", style = MaterialTheme.typography.titleMedium)
-                            Text("۳۲ پریست آماده + پریست شخصی + قفل EQ اختصاصی برای هر آهنگ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("🎛️ 20-Band EQ + Preamp (jetAudio & Poweramp)", style = MaterialTheme.typography.titleMedium)
+                            Text("32 Presets • Custom Presets • Per-Song EQ Lock", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(checked = dsp.masterEnabled, onCheckedChange = { musicVm.setMasterDspEnabled(it) })
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         FilledTonalButton(onClick = onOpenSaveCustom, modifier = Modifier.weight(1f)) {
-                            Text("💾 ذخیره پریست شخصی", fontSize = 11.sp)
+                            Text("💾 Save Custom", fontSize = 11.sp)
                         }
                         OutlinedButton(
                             onClick = { musicVm.lockCurrentPresetForCurrentSong() },
                             enabled = hasCurrentTrack,
                             modifier = Modifier.weight(1f)
-                        ) { Text("🔒 قفل برای این آهنگ", fontSize = 11.sp) }
+                        ) { Text("🔒 Lock to Song", fontSize = 11.sp) }
                     }
 
                     if (customPresets.isNotEmpty()) {
@@ -661,13 +673,13 @@ private fun EqualizerDspTab(
                     }
 
                     // Poweramp Preamp + Independent Bass & Treble Tone Controls
-                    DspSliderRow("⚡ Preamp (تقویت پیش‌ورودی)", "${if (dsp.preampDb >= 0f) "+" else ""}${dsp.preampDb.roundToInt()} dB", dsp.preampDb, -12f..12f, dsp.masterEnabled) {
+                    DspSliderRow("⚡ Preamp", "${if (dsp.preampDb >= 0f) "+" else ""}${dsp.preampDb.roundToInt()} dB", dsp.preampDb, -12f..12f, dsp.masterEnabled) {
                         musicVm.setPreampDb(it)
                     }
-                    DspSliderRow("🥁 کنترل تن بیس (Poweramp Bass)", "${if (dsp.toneBassDb >= 0f) "+" else ""}${dsp.toneBassDb.roundToInt()} dB", dsp.toneBassDb, -10f..10f, dsp.masterEnabled) {
+                    DspSliderRow("🥁 Bass Tone (Poweramp)", "${if (dsp.toneBassDb >= 0f) "+" else ""}${dsp.toneBassDb.roundToInt()} dB", dsp.toneBassDb, -10f..10f, dsp.masterEnabled) {
                         musicVm.setToneBass(it)
                     }
-                    DspSliderRow("✨ کنترل تن تریبل (Poweramp Treble)", "${if (dsp.toneTrebleDb >= 0f) "+" else ""}${dsp.toneTrebleDb.roundToInt()} dB", dsp.toneTrebleDb, -10f..10f, dsp.masterEnabled) {
+                    DspSliderRow("✨ Treble Tone (Poweramp)", "${if (dsp.toneTrebleDb >= 0f) "+" else ""}${dsp.toneTrebleDb.roundToInt()} dB", dsp.toneTrebleDb, -10f..10f, dsp.masterEnabled) {
                         musicVm.setToneTreble(it)
                     }
 
@@ -714,21 +726,21 @@ private fun EqualizerDspTab(
         item {
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("🔊 افکت‌های صوتی (X-Bass / X-Wide / Crystalizer / AGC / Reverb)", style = MaterialTheme.typography.titleMedium)
-                    DspSliderRow("🔥 X-Bass", "${JalaliDate.toPersianDigits(dsp.xBass / 10)}٪", dsp.xBass.toFloat(), 0f..1000f, dsp.masterEnabled) { musicVm.setXBass(it.toInt()) }
-                    DspSliderRow("🌐 X-Wide (3D Stereo)", "${JalaliDate.toPersianDigits(dsp.xWide / 10)}٪", dsp.xWide.toFloat(), 0f..1000f, dsp.masterEnabled) { musicVm.setXWide(it.toInt()) }
-                    DspSliderRow("💎 Crystalizer (Hi-Res)", "${JalaliDate.toPersianDigits(dsp.crystalizer)}٪", dsp.crystalizer.toFloat(), 0f..100f, dsp.masterEnabled) { musicVm.setCrystalizer(it.toInt()) }
-                    DspSliderRow("📢 Loudness Boost", "+${JalaliDate.toPersianDigits(dsp.loudnessMb / 100)} dB", dsp.loudnessMb.toFloat(), 0f..1200f, dsp.masterEnabled) { musicVm.setLoudnessBoost(it.toInt()) }
+                    Text("🔊 Audio Effects (X-Bass / X-Wide / Crystalizer / AGC / Reverb)", style = MaterialTheme.typography.titleMedium)
+                    DspSliderRow("🔥 X-Bass", "${dsp.xBass / 10}%", dsp.xBass.toFloat(), 0f..1000f, dsp.masterEnabled) { musicVm.setXBass(it.toInt()) }
+                    DspSliderRow("🌐 X-Wide (3D Stereo)", "${dsp.xWide / 10}%", dsp.xWide.toFloat(), 0f..1000f, dsp.masterEnabled) { musicVm.setXWide(it.toInt()) }
+                    DspSliderRow("💎 Crystalizer (Hi-Res)", "${dsp.crystalizer}%", dsp.crystalizer.toFloat(), 0f..100f, dsp.masterEnabled) { musicVm.setCrystalizer(it.toInt()) }
+                    DspSliderRow("📢 Loudness Boost", "+${dsp.loudnessMb / 100} dB", dsp.loudnessMb.toFloat(), 0f..1200f, dsp.masterEnabled) { musicVm.setLoudnessBoost(it.toInt()) }
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("🎚️ AGC + Limiter (هم‌سطح‌سازی هوشمند)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text("جلوگیری از نوسان حجم بین آهنگ‌ها و دیستورشن", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("🎚️ AGC + Limiter (Auto Gain)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Prevents volume jumps and clipping across tracks", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(checked = dsp.agcEnabled, onCheckedChange = { musicVm.setAgcEnabled(it) }, enabled = dsp.masterEnabled)
                     }
 
-                    Text("🏛️ Reverb (۷ سالن):", style = MaterialTheme.typography.labelLarge)
+                    Text("🏛️ Reverb (7 Rooms):", style = MaterialTheme.typography.labelLarge)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(ReverbRoom.entries) { room ->
                             FilterChip(selected = dsp.reverb == room, onClick = { musicVm.setReverb(room) }, label = { Text(room.label, fontSize = 11.sp) })
@@ -736,11 +748,11 @@ private fun EqualizerDspTab(
                     }
 
                     val balLabel = when {
-                        dsp.stereoBalance < -0.08f -> "چپ ${JalaliDate.toPersianDigits((-dsp.stereoBalance * 100).roundToInt())}٪"
-                        dsp.stereoBalance > 0.08f -> "راست ${JalaliDate.toPersianDigits((dsp.stereoBalance * 100).roundToInt())}٪"
-                        else -> "متعادل (مرکز)"
+                        dsp.stereoBalance < -0.08f -> "L ${(-dsp.stereoBalance * 100).roundToInt()}%"
+                        dsp.stereoBalance > 0.08f -> "R ${(dsp.stereoBalance * 100).roundToInt()}%"
+                        else -> "Center"
                     }
-                    DspSliderRow("⚖️ تعادل چپ / راست (Balance)", balLabel, dsp.stereoBalance, -1f..1f, dsp.masterEnabled) {
+                    DspSliderRow("⚖️ L / R Balance", balLabel, dsp.stereoBalance, -1f..1f, dsp.masterEnabled) {
                         musicVm.setStereoBalance(if (kotlin.math.abs(it) < 0.06f) 0f else it)
                     }
                 }
@@ -751,16 +763,16 @@ private fun EqualizerDspTab(
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("⚡ سرعت، Pitch Shifter و Crossfade", style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { musicVm.setPlaybackSpeed(1.0f); musicVm.setPitchSemitones(0) }) { Text("بازنشانی", fontSize = 11.sp) }
+                        Text("⚡ Speed, Pitch Shifter & Crossfade", style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { musicVm.setPlaybackSpeed(1.0f); musicVm.setPitchSemitones(0) }) { Text("Reset", fontSize = 11.sp) }
                     }
-                    DspSliderRow("⏩ سرعت پخش (۵۰٪ تا ۲۰۰٪)", "${JalaliDate.toPersianDigits((dsp.speed * 100).roundToInt())}٪", dsp.speed, 0.5f..2.0f, true) { musicVm.setPlaybackSpeed((it * 20).roundToInt() / 20f) }
-                    DspSliderRow("🎼 تغییر گام (Pitch)", "${if (dsp.pitchSemitones >= 0) "+" else ""}${JalaliDate.toPersianDigits(dsp.pitchSemitones)} نیم‌پرده", dsp.pitchSemitones.toFloat(), -12f..12f, true) { musicVm.setPitchSemitones(it.roundToInt()) }
-                    DspSliderRow("🌊 Crossfade / محو تدریجی", "${JalaliDate.toPersianDigits(dsp.crossfadeSec)} ثانیه", dsp.crossfadeSec.toFloat(), 0f..10f, true) { musicVm.setCrossfadeSec(it.roundToInt()) }
-                    Text("⏱️ گام جلو/عقب (FF / REW):", style = MaterialTheme.typography.labelLarge)
+                    DspSliderRow("⏩ Playback Speed (50%–200%)", "${(dsp.speed * 100).roundToInt()}%", dsp.speed, 0.5f..2.0f, true) { musicVm.setPlaybackSpeed((it * 20).roundToInt() / 20f) }
+                    DspSliderRow("🎼 Pitch Shifter", "${if (dsp.pitchSemitones >= 0) "+" else ""}${dsp.pitchSemitones} st", dsp.pitchSemitones.toFloat(), -12f..12f, true) { musicVm.setPitchSemitones(it.roundToInt()) }
+                    DspSliderRow("🌊 Crossfade", "${dsp.crossfadeSec}s", dsp.crossfadeSec.toFloat(), 0f..10f, true) { musicVm.setCrossfadeSec(it.roundToInt()) }
+                    Text("⏱️ Skip Interval (FF / REW):", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(5, 10, 15, 30).forEach { sec ->
-                            FilterChip(selected = dsp.skipIntervalSec == sec, onClick = { musicVm.setSkipIntervalSec(sec) }, label = { Text("${JalaliDate.toPersianDigits(sec)} ث", fontSize = 11.sp) })
+                            FilterChip(selected = dsp.skipIntervalSec == sec, onClick = { musicVm.setSkipIntervalSec(sec) }, label = { Text("${sec}s", fontSize = 11.sp) })
                         }
                     }
                 }
@@ -823,9 +835,9 @@ private fun MusicLibraryTab(
             item {
                 Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
                     Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("برای بارگذاری خودکار آهنگ‌های گوشی، یک‌بار دسترسی صدا را تایید کنید.", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        Text("Grant audio permission once to auto-load and sync your music library.", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                         Spacer(Modifier.width(8.dp))
-                        Button(onClick = onRequestPermissionOrScan) { Text("تایید", fontSize = 12.sp) }
+                        Button(onClick = onRequestPermissionOrScan) { Text("Grant", fontSize = 12.sp) }
                     }
                 }
             }
@@ -836,7 +848,7 @@ private fun MusicLibraryTab(
                 value = search,
                 onValueChange = { search = it },
                 leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                label = { Text("جستجوی آهنگ، هنرمند، آلبوم یا پوشه...") },
+                label = { Text("Search songs, artists, albums, folders...") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 shape = RoundedCornerShape(18.dp)
@@ -847,15 +859,15 @@ private fun MusicLibraryTab(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 FilledTonalButton(onClick = onPickDirectFiles, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                    Text("+ فایل مستقیم", fontSize = 11.sp)
+                    Text("+ Open File", fontSize = 11.sp)
                 }
                 FilterChip(
                     selected = multiSelectMode,
                     onClick = { multiSelectMode = !multiSelectMode; if (!multiSelectMode) selectedUris = emptySet() },
-                    label = { Text("☑️ چندتایی", fontSize = 11.sp) }
+                    label = { Text("☑️ Select", fontSize = 11.sp) }
                 )
                 IconButton(onClick = onRequestPermissionOrScan, enabled = !isScanning) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "بروزرسانی دستی", tint = TealNeon)
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Library", tint = TealNeon)
                 }
             }
         }
@@ -866,13 +878,13 @@ private fun MusicLibraryTab(
                 val chosen = library.filter { selectedUris.contains(it.uri.toString()) }
                 Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = TealDeep.copy(alpha = 0.25f))) {
                     Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${JalaliDate.toPersianDigits(chosen.size)} انتخاب شد", fontWeight = FontWeight.Bold, color = TealNeon, fontSize = 12.sp)
+                        Text("${chosen.size} selected", fontWeight = FontWeight.Bold, color = TealNeon, fontSize = 12.sp)
                         Spacer(Modifier.weight(1f))
                         FilledTonalButton(onClick = { musicVm.addToQueueEnd(chosen); multiSelectMode = false; selectedUris = emptySet() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                            Text("+ صف", fontSize = 11.sp)
+                            Text("+ Queue", fontSize = 11.sp)
                         }
                         Button(onClick = { onAddTracksToPlaylist(chosen); multiSelectMode = false; selectedUris = emptySet() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                            Text("+ پلی‌لیست", fontSize = 11.sp)
+                            Text("+ Playlist", fontSize = 11.sp)
                         }
                     }
                 }
@@ -887,7 +899,7 @@ private fun MusicLibraryTab(
                         onClick = { musicVm.toggleSortDirection() },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text(if (sortAsc) "↑ صعودی" else "↓ نزولی", fontSize = 11.sp, color = TealNeon, fontWeight = FontWeight.Bold)
+                        Text(if (sortAsc) "↑ Asc" else "↓ Desc", fontSize = 11.sp, color = TealNeon, fontWeight = FontWeight.Bold)
                     }
                 }
                 items(MusicSortOrder.entries) { order ->
@@ -905,14 +917,14 @@ private fun MusicLibraryTab(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(
                     listOf(
-                        0 to "🎵 آهنگ‌ها",
-                        1 to "📁 پوشه‌ها",
-                        2 to "💿 آلبوم‌ها",
-                        3 to "🎤 هنرمندان",
-                        4 to "📂 پلی‌لیست‌ها",
-                        5 to "🔥 پربازدیدها",
-                        6 to "🕒 اخیر",
-                        7 to "❤️ علاقه‌مندی‌ها"
+                        0 to "🎵 Songs",
+                        1 to "📁 Folders",
+                        2 to "💿 Albums",
+                        3 to "🎤 Artists",
+                        4 to "📂 Playlists",
+                        5 to "🔥 Most Played",
+                        6 to "🕒 Recent",
+                        7 to "❤️ Favorites"
                     )
                 ) { (idx, lbl) ->
                     FilterChip(selected = category == idx, onClick = { category = idx; selectedGroup = null }, label = { Text(lbl, fontSize = 11.sp) })
@@ -922,7 +934,7 @@ private fun MusicLibraryTab(
 
         if (selectedGroup != null) {
             item {
-                FilledTonalButton(onClick = { selectedGroup = null }) { Text("← بازگشت از «$selectedGroup»", fontSize = 12.sp) }
+                FilledTonalButton(onClick = { selectedGroup = null }) { Text("← Back from $selectedGroup", fontSize = 12.sp) }
             }
         }
 
@@ -942,7 +954,7 @@ private fun MusicLibraryTab(
                     else -> baseList
                 }
                 if (tracksToShow.isEmpty()) {
-                    item { Text("آهنگی در این بخش نیست.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    item { Text("No tracks in this section.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 } else {
                     items(tracksToShow, key = { "${category}_${it.uri}" }) { t ->
                         val active = t.uri.toString() == currentTrackUri
@@ -966,22 +978,17 @@ private fun MusicLibraryTab(
                                         selectedUris = if (selectedUris.contains(k)) selectedUris - k else selectedUris + k
                                     })
                                 } else {
-                                    Icon(
-                                        if (active) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
-                                        null,
-                                        tint = if (active) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(24.dp)
-                                    )
+                                    TrackCoverThumbnail(uri = t.uri, isActive = active)
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(t.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (active) TealNeon else MaterialTheme.colorScheme.onSurface)
                                     val plays = playCounts[t.uri.toString()] ?: 0
-                                    val playTag = if (plays > 0) " • ${JalaliDate.toPersianDigits(plays)} پخش" else ""
+                                    val playTag = if (plays > 0) " • $plays plays" else ""
                                     Text("${t.artist} • ${formatDurationMs(t.durationMs)}$playTag", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                 }
                                 IconButton(onClick = { musicVm.playNextInQueue(t) }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Rounded.QueuePlayNext, "پخش بعدی", Modifier.size(18.dp), tint = AmberWarm)
+                                    Icon(Icons.Rounded.QueuePlayNext, "Play Next", Modifier.size(18.dp), tint = AmberWarm)
                                 }
                                 IconButton(onClick = { musicVm.toggleFavorite(t) }, modifier = Modifier.size(30.dp)) {
                                     Icon(
@@ -1001,29 +1008,29 @@ private fun MusicLibraryTab(
             category == 1 -> {
                 val folders = baseList.groupBy { it.folderName }.entries.sortedBy { it.key }
                 items(folders, key = { it.key }) { (folder, list) ->
-                    GroupRowCard("📁 $folder", "${JalaliDate.toPersianDigits(list.size)} آهنگ") { selectedGroup = folder }
+                    GroupRowCard("📁 $folder", "${list.size} tracks") { selectedGroup = folder }
                 }
             }
             category == 2 -> {
                 val albums = baseList.groupBy { it.album }.entries.sortedBy { it.key }
                 items(albums, key = { it.key }) { (album, list) ->
-                    GroupRowCard("💿 $album", "${JalaliDate.toPersianDigits(list.size)} آهنگ") { selectedGroup = album }
+                    GroupRowCard("💿 $album", "${list.size} tracks") { selectedGroup = album }
                 }
             }
             category == 3 -> {
                 val artists = baseList.groupBy { it.artist }.entries.sortedBy { it.key }
                 items(artists, key = { it.key }) { (artist, list) ->
-                    GroupRowCard("🎤 $artist", "${JalaliDate.toPersianDigits(list.size)} آهنگ") { selectedGroup = artist }
+                    GroupRowCard("🎤 $artist", "${list.size} tracks") { selectedGroup = artist }
                 }
             }
             category == 4 -> {
-                item { OutlinedButton(onClick = onCreatePlaylist, modifier = Modifier.fillMaxWidth()) { Text("+ ساخت پلی‌لیست جدید") } }
+                item { OutlinedButton(onClick = onCreatePlaylist, modifier = Modifier.fillMaxWidth()) { Text("+ New Playlist") } }
                 items(playlists.entries.toList(), key = { it.key }) { (name, uris) ->
                     Card(onClick = { selectedGroup = name }, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("📂 $name", fontWeight = FontWeight.Bold)
-                                Text("${JalaliDate.toPersianDigits(uris.size)} آهنگ", style = MaterialTheme.typography.labelSmall, color = TealNeon)
+                                Text("${uris.size} tracks", style = MaterialTheme.typography.labelSmall, color = TealNeon)
                             }
                             IconButton(onClick = { musicVm.deletePlaylist(name) }) { Icon(Icons.Rounded.DeleteOutline, null, tint = RoseAlert) }
                         }
@@ -1042,7 +1049,7 @@ private fun GroupRowCard(title: String, subtitle: String, onClick: () -> Unit) {
                 Text(title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Icon(Icons.Rounded.ChevronLeft, null, tint = TealNeon)
+            Icon(Icons.Rounded.ChevronRight, null, tint = TealNeon)
         }
     }
 }
@@ -1070,9 +1077,9 @@ private fun LyricsAndQueueTab(
         item {
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("🎶 صف‌های پخش مستقل (امضای Musicolet)", style = MaterialTheme.typography.titleMedium)
+                    Text("🎶 Multiple Independent Queues (Musicolet)", style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(0 to "صف ۱ (اصلی)", 1 to "صف ۲ (تمرکز)", 2 to "صف ۳ (مسیر)").forEach { (slot, label) ->
+                        listOf(0 to "Queue 1 (Main)", 1 to "Queue 2 (Focus)", 2 to "Queue 3 (Workout)").forEach { (slot, label) ->
                             FilterChip(
                                 selected = playback.activeQueueSlot == slot,
                                 onClick = { musicVm.switchQueueSlot(slot) },
@@ -1089,14 +1096,14 @@ private fun LyricsAndQueueTab(
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("📝 متن آهنگ (LRC همگام)", style = MaterialTheme.typography.titleMedium)
+                        Text("📝 Synced Lyrics (LRC)", style = MaterialTheme.typography.titleMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             FilledTonalButton(onClick = onImportLrc, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("+ LRC", fontSize = 11.sp) }
-                            OutlinedButton(onClick = onEditLyrics, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("ویرایش", fontSize = 11.sp) }
+                            OutlinedButton(onClick = onEditLyrics, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("Edit", fontSize = 11.sp) }
                         }
                     }
                     if (lyrics.isEmpty()) {
-                        Text("برای این آهنگ متنی ثبت نشده. فایل .lrc وارد کنید یا متن را بچسبانید.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("No lyrics saved for this track yet. Tap Edit to paste LRC or plain lyrics.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             lyrics.forEachIndexed { idx, line ->
@@ -1114,7 +1121,7 @@ private fun LyricsAndQueueTab(
             }
         }
 
-        item { Text("📋 ترتیب صف فعلی (${JalaliDate.toPersianDigits(queue.size)} آهنگ — قابل جابه‌جایی)", style = MaterialTheme.typography.titleMedium) }
+        item { Text("📋 Active Queue (${queue.size} tracks — Reorderable)", style = MaterialTheme.typography.titleMedium) }
         itemsIndexed(queue, key = { i, t -> "q_${i}_${t.uri}" }) { idx, t ->
             val active = t.uri == playback.currentTrack?.uri
             Card(
@@ -1123,22 +1130,66 @@ private fun LyricsAndQueueTab(
                 colors = CardDefaults.cardColors(containerColor = if (active) TealDeep.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface)
             ) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${JalaliDate.toPersianDigits(idx + 1)}.", fontWeight = FontWeight.Bold, color = TealNeon, modifier = Modifier.width(26.dp))
+                    Text("${idx + 1}.", fontWeight = FontWeight.Bold, color = TealNeon, modifier = Modifier.width(24.dp))
+                    TrackCoverThumbnail(uri = t.uri, isActive = active, sizeDp = 40)
+                    Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(t.title, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(t.artist, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                     IconButton(onClick = { musicVm.moveQueueItem(idx, idx - 1) }, enabled = idx > 0, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.KeyboardArrowUp, "بالا", Modifier.size(18.dp))
+                        Icon(Icons.Rounded.KeyboardArrowUp, "Move Up", Modifier.size(18.dp))
                     }
                     IconButton(onClick = { musicVm.moveQueueItem(idx, idx + 1) }, enabled = idx < queue.lastIndex, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.KeyboardArrowDown, "پایین", Modifier.size(18.dp))
+                        Icon(Icons.Rounded.KeyboardArrowDown, "Move Down", Modifier.size(18.dp))
                     }
                     IconButton(onClick = { musicVm.removeQueueItem(idx) }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.Close, "حذف", Modifier.size(16.dp), tint = RoseAlert)
+                        Icon(Icons.Rounded.Close, "Remove", Modifier.size(16.dp), tint = RoseAlert)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TrackCoverThumbnail(uri: Uri, isActive: Boolean, sizeDp: Int = 48) {
+    val context = LocalContext.current
+    var cover by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(uri) {
+        cover = withContext(Dispatchers.IO) { MusicLibraryScanner.loadTrackThumbnail(context, uri) }
+    }
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isActive) TealDeep.copy(alpha = 0.45f) else Color(0xFF131B24)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (cover != null) {
+            Image(
+                bitmap = cover!!.asImageBitmap(),
+                contentDescription = "Album Cover",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.GraphicEq, null, tint = TealNeon, modifier = Modifier.size(22.dp))
+                }
+            }
+        } else {
+            Icon(
+                if (isActive) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
+                null,
+                tint = if (isActive) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }
