@@ -340,7 +340,7 @@ private fun CinemaPlayerUi(
 
     // Scene Bookmarks
     var bookmarks by remember {
-        mutableStateOf(
+        mutableStateOf<List<VideoBookmark>>(
             try {
                 val raw = prefs.getString("vbm_${videoUri.toString().hashCode()}", null)
                 if (raw == null) emptyList()
