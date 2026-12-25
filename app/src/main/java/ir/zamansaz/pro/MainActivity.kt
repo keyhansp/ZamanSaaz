@@ -158,6 +158,7 @@ fun ZamanSazRoot(
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(initialTab) }
     var mediaSubTab by remember { mutableIntStateOf(0) } // 0: Music (Sonic Ultra), 1: Video (Cinema Pro)
+    var showFullScreenMusicPlayer by remember { mutableStateOf(false) }
     var showShutdown by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     val undoTask by vm.undoTask.collectAsState()
@@ -232,6 +233,7 @@ fun ZamanSazRoot(
             musicVm.importDirectAudioUris(listOf(uri))
             tab = 4
             mediaSubTab = 0
+            showFullScreenMusicPlayer = true
             onConsumedIncomingAudio()
         }
     }
@@ -259,6 +261,7 @@ fun ZamanSazRoot(
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -290,7 +293,7 @@ fun ZamanSazRoot(
         bottomBar = {
             Column {
                 val activeTrack = musicPlayback.currentTrack
-                if (activeTrack != null && !miniPlayerDismissed && !(tab == 4 && mediaSubTab == 0)) {
+                if (activeTrack != null && !miniPlayerDismissed && !showFullScreenMusicPlayer) {
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Surface(
                             color = TealDeep.copy(alpha = 0.28f),
@@ -311,6 +314,7 @@ fun ZamanSazRoot(
                                 .clickable {
                                     tab = 4
                                     mediaSubTab = 0
+                                    showFullScreenMusicPlayer = true
                                 }
                         ) {
                             Row(
@@ -421,7 +425,7 @@ fun ZamanSazRoot(
                         }
                         Box(Modifier.weight(1f)) {
                             if (mediaSubTab == 0) {
-                                MusicScreen(musicVm = musicVm)
+                                MusicScreen(musicVm = musicVm, onOpenFullScreenPlayer = { showFullScreenMusicPlayer = true })
                             } else {
                                 VideoLibraryScreen(videoVm = videoVm)
                             }
@@ -435,6 +439,24 @@ fun ZamanSazRoot(
                 )
             }
         }
+    }
+
+    if (showFullScreenMusicPlayer) {
+        ZurvanFullScreenMusicPlayer(
+            musicVm = musicVm,
+            onCloseToLibrary = {
+                showFullScreenMusicPlayer = false
+                tab = 4
+                mediaSubTab = 0
+            },
+            onJumpToMusicSubTab = { targetTab ->
+                showFullScreenMusicPlayer = false
+                tab = 4
+                mediaSubTab = 0
+                musicVm.requestSubTab(targetTab)
+            }
+        )
+    }
     }
 
     // ═══ ENHANCED EVENING SHUTDOWN RITUAL (Today Stats + Rollover + Tomorrow Top 3 MIT Picker) ═══

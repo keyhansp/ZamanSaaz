@@ -13,8 +13,8 @@ android {
         applicationId = "ir.zamansaz.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "21.0.0-JETCLEAN"
+        versionCode = 24
+        versionName = "22.0.0-ZURVANPLAYER"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }

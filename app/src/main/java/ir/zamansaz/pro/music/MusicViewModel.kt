@@ -127,6 +127,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
     private val _miniPlayerDismissed = MutableStateFlow(false)
     val miniPlayerDismissed: StateFlow<Boolean> = _miniPlayerDismissed.asStateFlow()
 
+    private val _requestedSubTab = MutableStateFlow<Int?>(null)
+    val requestedSubTab: StateFlow<Int?> = _requestedSubTab.asStateFlow()
+
+    fun requestSubTab(tabIndex: Int) { _requestedSubTab.value = tabIndex }
+    fun clearRequestedSubTab() { _requestedSubTab.value = null }
+
     private val _dsp = MutableStateFlow(MusicDspState())
     val dsp: StateFlow<MusicDspState> = _dsp.asStateFlow()
 

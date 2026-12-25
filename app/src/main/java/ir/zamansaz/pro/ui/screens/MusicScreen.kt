@@ -31,6 +31,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -74,14 +76,20 @@ private fun formatDurationMs(ms: Long): String {
 }
 
 @Composable
-fun MusicScreen(musicVm: MusicViewModel) {
+fun MusicScreen(
+    musicVm: MusicViewModel,
+    onOpenFullScreenPlayer: () -> Unit = {}
+) {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-    MusicScreenContent(musicVm)
+        MusicScreenContent(musicVm, onOpenFullScreenPlayer)
     }
 }
 
 @Composable
-private fun MusicScreenContent(musicVm: MusicViewModel) {
+private fun MusicScreenContent(
+    musicVm: MusicViewModel,
+    onOpenFullScreenPlayer: () -> Unit = {}
+) {
     val context = LocalContext.current
     val view = LocalView.current
 
@@ -120,7 +128,14 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
         onDispose { view.keepScreenOn = false }
     }
 
-    var subTab by remember { mutableIntStateOf(0) }
+    var subTab by remember { mutableIntStateOf(2) }
+    val requestedSubTab by musicVm.requestedSubTab.collectAsState()
+    LaunchedEffect(requestedSubTab) {
+        requestedSubTab?.let { target ->
+            subTab = target
+            musicVm.clearRequestedSubTab()
+        }
+    }
 
     // Hardware Back button in Music section: exit Car Mode or jump straight back to Library (Songs)
     BackHandler(enabled = showCarMode || subTab != 2) {
@@ -269,7 +284,10 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
             ) { (idx, title) ->
                 FilterChip(
                     selected = subTab == idx,
-                    onClick = { subTab = idx },
+                    onClick = {
+                        if (idx == 0) onOpenFullScreenPlayer()
+                        else subTab = idx
+                    },
                     modifier = Modifier.height(30.dp),
                     label = { Text(title, fontSize = 11.sp, maxLines = 1, fontWeight = if (subTab == idx) FontWeight.Bold else FontWeight.Normal) }
                 )
@@ -325,7 +343,7 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
                 onPickDirectFiles = { pickAudioLauncher.launch(arrayOf("audio/*")) },
                 onPlayTrack = { track, list ->
                     musicVm.playTrackFromLibrary(track, list)
-                    subTab = 0
+                    onOpenFullScreenPlayer()
                 },
                 onAddTracksToPlaylist = { tracksToAddToPlaylist = it },
                 onCreatePlaylist = { showNewPlaylistDialog = true },
@@ -348,7 +366,7 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
                 queue = queue,
                 playback = playback,
                 musicVm = musicVm,
-                onJumpToPlayer = { subTab = 0 }
+                onJumpToPlayer = { onOpenFullScreenPlayer() }
             )
         }
     }
@@ -731,6 +749,502 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
             },
             dismissButton = { TextButton(onClick = { showNewPlaylistDialog = false }) { Text("Cancel") } }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ZurvanFullScreenMusicPlayer(
+    musicVm: MusicViewModel,
+    onCloseToLibrary: () -> Unit,
+    onJumpToMusicSubTab: (Int) -> Unit
+) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        val playback by musicVm.playback.collectAsState()
+        val dsp by musicVm.dsp.collectAsState()
+        val queue by musicVm.queue.collectAsState()
+        val favorites by musicVm.favorites.collectAsState()
+        val playlists by musicVm.playlists.collectAsState()
+        val bookmarks by musicVm.bookmarks.collectAsState()
+        val activeReplayGainDb by musicVm.activeReplayGainDb.collectAsState()
+
+        val track = playback.currentTrack
+        val isFavorite = track?.uri?.toString()?.let { favorites.contains(it) } == true
+        val dur = playback.durationMs.coerceAtLeast(1L)
+        val pos = playback.positionMs.coerceIn(0L, dur)
+        val remaining = (dur - pos).coerceAtLeast(0L)
+
+        var showTopTools by remember { mutableStateOf(true) }
+        var showBottomTools by remember { mutableStateOf(false) }
+        var showSleepDialog by remember { mutableStateOf(false) }
+        var showBookmarkDialog by remember { mutableStateOf(false) }
+        var showInfoDialog by remember { mutableStateOf(false) }
+        var showPlaylistDialog by remember { mutableStateOf(false) }
+        var dragAccum by remember { mutableFloatStateOf(0f) }
+
+        val accentColor = remember(playback.currentAlbumArt) {
+            playback.currentAlbumArt?.let { extractDominantColor(it) } ?: TealDeep
+        }
+        val currentQueueIndex = remember(queue, track) {
+            if (track == null || queue.isEmpty()) 0
+            else (queue.indexOfFirst { it.uri == track.uri } + 1).coerceAtLeast(1)
+        }
+
+        BackHandler(enabled = true) {
+            onCloseToLibrary()
+        }
+
+        // True Edge-to-Edge Fullscreen Zurvan Canvas (Hides TopAppBar, Tabs & Bottom NavigationBar)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF05080E))
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = 0.42f),
+                            TealDeep.copy(alpha = 0.16f),
+                            Color(0xFF05080E)
+                        ),
+                        radius = 1100f
+                    )
+                )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // ─── 1. Zurvan Minimal Fullscreen Header (Tap toggles Top Tools Capsule) ───
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onTap = { showTopTools = !showTopTools },
+                                onDoubleTap = { musicVm.togglePlayPause() }
+                            )
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Surface(
+                        onClick = onCloseToLibrary,
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.08f),
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.KeyboardArrowDown, "Back to Library", tint = TealNeon, modifier = Modifier.size(26.dp))
+                        }
+                    }
+
+                    Surface(
+                        onClick = { showTopTools = !showTopTools },
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White.copy(alpha = 0.06f),
+                        border = BorderStroke(0.8.dp, TealNeon.copy(alpha = 0.28f))
+                    ) {
+                        val counter = if (queue.isNotEmpty()) "  •  $currentQueueIndex / ${queue.size}" else ""
+                        Text(
+                            text = "ZURVAN$counter",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                            color = TealNeon,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+
+                    Surface(
+                        onClick = { onJumpToMusicSubTab(3) },
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.08f),
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.QueueMusic, "Queue & Lyrics", tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(21.dp))
+                        }
+                    }
+                }
+
+                // ─── 2. Tap-to-Toggle Zurvan Frosted Top Tools Capsule (Zero Overlap!) ───
+                AnimatedVisibility(
+                    visible = showTopTools,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color.White.copy(alpha = 0.07f),
+                        border = BorderStroke(0.6.dp, TealNeon.copy(alpha = 0.22f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { showPlaylistDialog = true }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.PlaylistAdd, "Playlist", tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(21.dp))
+                            }
+                            IconButton(onClick = { onJumpToMusicSubTab(1) }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.Equalizer, "EQ & DSP", tint = if (dsp.masterEnabled) TealNeon else Color.White.copy(alpha = 0.88f), modifier = Modifier.size(21.dp))
+                            }
+                            IconButton(onClick = { showSleepDialog = true }, modifier = Modifier.size(36.dp)) {
+                                val sleepActive = playback.sleepRemainingSec > 0 || playback.sleepSongsRemaining > 0
+                                Icon(Icons.Rounded.Timer, "Sleep Timer", tint = if (sleepActive) AmberWarm else Color.White.copy(alpha = 0.88f), modifier = Modifier.size(21.dp))
+                            }
+                            IconButton(onClick = { showBookmarkDialog = true }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.BookmarkAdd, "Bookmark", tint = if (bookmarks.isNotEmpty()) TealNeon else Color.White.copy(alpha = 0.88f), modifier = Modifier.size(21.dp))
+                            }
+                            IconButton(onClick = { showInfoDialog = true }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.Info, "Audio Info", tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(21.dp))
+                            }
+                        }
+                    }
+                }
+
+                // ─── 3. Pure Framed Album Art (BoxWithConstraints -> Guaranteed ZERO Overlap!) ───
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(vertical = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val artSize = minOf(maxWidth * 0.90f, maxHeight * 0.94f).coerceAtLeast(140.dp)
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0xFF101822),
+                        border = BorderStroke(1.dp, TealNeon.copy(alpha = 0.25f)),
+                        shadowElevation = 18.dp,
+                        modifier = Modifier
+                            .size(artSize)
+                            .pointerInput(track?.uri) {
+                                detectTapGestures(
+                                    onTap = { offset ->
+                                        if (offset.y < size.height / 2f) {
+                                            showTopTools = !showTopTools
+                                        } else {
+                                            showBottomTools = !showBottomTools
+                                        }
+                                    },
+                                    onDoubleTap = {
+                                        musicVm.togglePlayPause()
+                                    }
+                                )
+                            }
+                            .pointerInput(track?.uri) {
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        if (dragAccum > 80f) musicVm.prevTrack()
+                                        else if (dragAccum < -80f) musicVm.nextTrack()
+                                        dragAccum = 0f
+                                    },
+                                    onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount }
+                                )
+                            }
+                    ) {
+                        if (playback.currentAlbumArt != null) {
+                            Image(
+                                bitmap = playback.currentAlbumArt!!.asImageBitmap(),
+                                contentDescription = "Album Art",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(Brush.linearGradient(listOf(TealDeep.copy(alpha = 0.55f), Color(0xFF0D141D)))),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Album, null, tint = TealNeon.copy(alpha = 0.85f), modifier = Modifier.size(92.dp))
+                            }
+                        }
+                    }
+                }
+
+                // ─── 4. Zurvan Editorial Left-Aligned Title + Favorite Heart ───
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onTap = { showBottomTools = !showBottomTools },
+                                onDoubleTap = { musicVm.togglePlayPause() }
+                            )
+                        },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = track?.title ?: "No Track Playing",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        val sub = remember(track) {
+                            if (track == null) "Select a song from Library"
+                            else if (track.album.isNotBlank() && !track.album.equals("Unknown Album", true) && track.album != track.artist) {
+                                "${track.artist}  •  ${track.album}"
+                            } else track.artist
+                        }
+                        Text(
+                            text = sub,
+                            fontSize = 13.sp,
+                            color = Color.White.copy(alpha = 0.68f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (track != null) {
+                        IconButton(onClick = { musicVm.toggleFavorite(track) }) {
+                            Icon(
+                                if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                "Favorite",
+                                tint = if (isFavorite) RoseAlert else Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                }
+
+                // ─── 5. Tap-to-Toggle Zurvan Pro Bottom Capsule (Clean "A-B", Zero Overlap!) ───
+                AnimatedVisibility(
+                    visible = showBottomTools,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.White.copy(alpha = 0.07f),
+                        border = BorderStroke(0.6.dp, TealNeon.copy(alpha = 0.22f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { musicVm.skipBackward() }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.FastRewind, "-10s", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            TextButton(
+                                onClick = {
+                                    val nextSpeed = when {
+                                        dsp.speed < 0.9f -> 1.0f
+                                        dsp.speed < 1.15f -> 1.25f
+                                        dsp.speed < 1.4f -> 1.5f
+                                        else -> 0.75f
+                                    }
+                                    musicVm.setPlaybackSpeed(nextSpeed)
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text("${(dsp.speed * 100).roundToInt()}%", color = TealNeon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(
+                                onClick = { musicVm.toggleABRepeat() },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    if (playback.pointAMs != null && playback.pointBMs != null) "A-B ON"
+                                    else if (playback.pointAMs != null) "A-..."
+                                    else "A-B",
+                                    color = if (playback.pointAMs != null) AmberWarm else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            TextButton(
+                                onClick = { onJumpToMusicSubTab(1) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    if (dsp.pitchSemitones == 0) "Pitch 0" else "Pitch ${if (dsp.pitchSemitones > 0) "+" else ""}${dsp.pitchSemitones}",
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            IconButton(onClick = { musicVm.skipForward() }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.FastForward, "+10s", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // ─── 6. Seekbar + Elapsed / Remaining ───
+                Slider(
+                    value = pos.toFloat(),
+                    onValueChange = { musicVm.seekTo(it.toLong()) },
+                    valueRange = 0f..dur.toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = TealNeon,
+                        activeTrackColor = TealNeon,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.18f)
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(26.dp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(formatDurationMs(pos), fontSize = 11.sp, color = TealNeon, fontWeight = FontWeight.Medium)
+                    Text("-${formatDurationMs(remaining)}", fontSize = 11.sp, color = Color.White.copy(alpha = 0.65f))
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // ─── 7. Zurvan Signature Transport Deck (Glowing Teal Orb Play/Pause) ───
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { musicVm.toggleShuffle() }) {
+                        Icon(
+                            Icons.Rounded.Shuffle,
+                            "Shuffle",
+                            tint = if (playback.shuffleEnabled) TealNeon else Color.White.copy(alpha = 0.52f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    IconButton(onClick = { musicVm.prevTrack() }, modifier = Modifier.size(46.dp)) {
+                        Icon(Icons.Rounded.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(34.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(TealDeep, TealNeon)))
+                            .clickable { musicVm.togglePlayPause() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            "Play/Pause",
+                            tint = Color(0xFF041014),
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                    IconButton(onClick = { musicVm.nextTrack() }, modifier = Modifier.size(46.dp)) {
+                        Icon(Icons.Rounded.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(34.dp))
+                    }
+                    IconButton(onClick = { musicVm.cycleRepeatMode() }) {
+                        Icon(
+                            if (playback.repeatMode == MusicRepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            playback.repeatMode.label,
+                            tint = if (playback.repeatMode != MusicRepeatMode.OFF) TealNeon else Color.White.copy(alpha = 0.52f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showSleepDialog) {
+            AlertDialog(
+                onDismissRequest = { showSleepDialog = false },
+                title = { Text("Sleep Timer") },
+                text = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "1h").forEach { (m, lbl) ->
+                            FilledTonalButton(
+                                onClick = { musicVm.setSleepTimerMinutes(m); showSleepDialog = false },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
+                            ) { Text(lbl, fontSize = 11.sp) }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showSleepDialog = false }) { Text("Close") } }
+            )
+        }
+
+        if (showBookmarkDialog) {
+            var bmNote by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { showBookmarkDialog = false },
+                title = { Text("Bookmark at ${formatDurationMs(pos)}") },
+                text = {
+                    OutlinedTextField(value = bmNote, onValueChange = { bmNote = it }, label = { Text("Note") }, singleLine = true)
+                },
+                confirmButton = {
+                    Button(onClick = { musicVm.addBookmarkAtCurrentPosition(bmNote); showBookmarkDialog = false }) { Text("Save") }
+                },
+                dismissButton = { TextButton(onClick = { showBookmarkDialog = false }) { Text("Cancel") } }
+            )
+        }
+
+        if (showPlaylistDialog && track != null) {
+            var newPlName by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { showPlaylistDialog = false },
+                title = { Text("Add to Playlist") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        playlists.keys.forEach { pl ->
+                            FilledTonalButton(
+                                onClick = { musicVm.addTracksToPlaylist(pl, listOf(track)); showPlaylistDialog = false },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(pl) }
+                        }
+                        OutlinedTextField(value = newPlName, onValueChange = { newPlName = it }, label = { Text("New playlist name") }, singleLine = true)
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        if (newPlName.isNotBlank()) {
+                            musicVm.createPlaylist(newPlName)
+                            musicVm.addTracksToPlaylist(newPlName, listOf(track))
+                        }
+                        showPlaylistDialog = false
+                    }) { Text("Create & Add") }
+                },
+                dismissButton = { TextButton(onClick = { showPlaylistDialog = false }) { Text("Close") } }
+            )
+        }
+
+        if (showInfoDialog && track != null) {
+            val mb = String.format("%.2f", track.sizeBytes / (1024f * 1024f))
+            AlertDialog(
+                onDismissRequest = { showInfoDialog = false },
+                title = { Text("Audio Track Info") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(track.title, fontWeight = FontWeight.Bold)
+                        Text("Artist: ${track.artist}", fontSize = 12.sp)
+                        Text("Album: ${track.album}", fontSize = 12.sp)
+                        Text("Format: ${track.formatBadge} • ${track.bitrateKbps} kbps • $mb MB", fontSize = 12.sp, color = TealNeon)
+                        activeReplayGainDb?.let { rg ->
+                            Text("ReplayGain: ${String.format("%+.2f dB", rg)}", fontSize = 12.sp, color = AmberWarm)
+                        }
+                        Text("Folder: ${track.folderPath}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showInfoDialog = false }) { Text("Close") } }
+            )
+        }
     }
 }
 
