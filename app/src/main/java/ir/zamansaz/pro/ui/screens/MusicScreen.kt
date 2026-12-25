@@ -815,14 +815,16 @@ private fun MusicLibraryTab(
 
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(
-                    0 to "🎵 آهنگ‌ها",
-                    1 to "📁 پوشه‌ها",
-                    2 to "💿 آلبوم‌ها",
-                    3 to "🎤 هنرمندان",
-                    4 to "📂 پلی‌لیست‌ها",
-                    5 to "❤️ علاقه‌مندی‌ها"
-                ).forEach { (idx, lbl) ->
+                items(
+                    listOf(
+                        0 to "🎵 آهنگ‌ها",
+                        1 to "📁 پوشه‌ها",
+                        2 to "💿 آلبوم‌ها",
+                        3 to "🎤 هنرمندان",
+                        4 to "📂 پلی‌لیست‌ها",
+                        5 to "❤️ علاقه‌مندی‌ها"
+                    )
+                ) { (idx, lbl) ->
                     FilterChip(
                         selected = category == idx,
                         onClick = { category = idx; selectedGroup = null },

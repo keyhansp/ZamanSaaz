@@ -177,8 +177,8 @@ class JetAudioDspEngine {
                 dynamics?.let { dp ->
                     val leftDb = if (stereoBalance > 0f) -24f * stereoBalance else 0f
                     val rightDb = if (stereoBalance < 0f) -24f * abs(stereoBalance) else 0f
-                    dp.setInputGainbyChannelIndex(0, if (masterEnabled) leftDb else 0f)
-                    dp.setInputGainbyChannelIndex(1, if (masterEnabled) rightDb else 0f)
+                    dp.setInputGainbyChannel(0, if (masterEnabled) leftDb else 0f)
+                    dp.setInputGainbyChannel(1, if (masterEnabled) rightDb else 0f)
                 }
             } catch (_: Exception) {
             }
