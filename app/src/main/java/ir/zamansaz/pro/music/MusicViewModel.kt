@@ -1321,19 +1321,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
     fun exportPlaylistToM3u(playlistName: String): String {
         val uris = _playlists.value[playlistName].orEmpty()
         val libMap = _library.value.associateBy { it.uri.toString() }
-        val sb = StringBuilder("#EXTM3U
-")
+        val sb = StringBuilder()
+        sb.appendLine("#EXTM3U")
         uris.forEach { u ->
             val t = libMap[u]
             if (t != null) {
                 val sec = (t.durationMs / 1000L).coerceAtLeast(0L)
-                sb.append("#EXTINF:$sec,${t.artist} - ${t.title}
-")
-                sb.append("${t.uri}
-")
+                sb.appendLine("#EXTINF:$sec,${t.artist} - ${t.title}")
+                sb.appendLine("${t.uri}")
             } else {
-                sb.append("$u
-")
+                sb.appendLine(u)
             }
         }
         return sb.toString()
