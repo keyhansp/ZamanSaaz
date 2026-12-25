@@ -19,6 +19,24 @@ interface PlannerDao {
     @Delete
     suspend fun deleteTask(task: TaskEntity)
 
+    @Query("SELECT * FROM okr_goals ORDER BY id DESC")
+    fun observeOkrGoals(): Flow<List<OkrGoalEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOkrGoal(goal: OkrGoalEntity)
+
+    @Delete
+    suspend fun deleteOkrGoal(goal: OkrGoalEntity)
+
+    @Query("SELECT * FROM avoid_items ORDER BY id DESC")
+    fun observeAvoidItems(): Flow<List<AvoidItemEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAvoidItem(item: AvoidItemEntity)
+
+    @Delete
+    suspend fun deleteAvoidItem(item: AvoidItemEntity)
+
     @Query("SELECT * FROM habits ORDER BY id ASC")
     fun observeHabits(): Flow<List<HabitEntity>>
 
@@ -52,6 +70,12 @@ interface PlannerDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertKptRetro(item: KptRetroEntity)
 
+    @Query("SELECT * FROM energy_logs ORDER BY id DESC LIMIT 14")
+    fun observeEnergyLogs(): Flow<List<EnergyLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEnergyLog(item: EnergyLogEntity)
+
     @Query("SELECT * FROM distractions ORDER BY id DESC")
     fun observeDistractions(): Flow<List<DistractionEntity>>
 
@@ -66,19 +90,34 @@ interface PlannerDao {
 
     @Insert
     suspend fun insertShutdownLog(log: ShutdownLogEntity)
+
+    // Full clean slate wipe
+    @Query("DELETE FROM tasks") suspend fun clearTasks()
+    @Query("DELETE FROM okr_goals") suspend fun clearOkrGoals()
+    @Query("DELETE FROM avoid_items") suspend fun clearAvoidItems()
+    @Query("DELETE FROM habits") suspend fun clearHabits()
+    @Query("DELETE FROM woop_goals") suspend fun clearWoops()
+    @Query("DELETE FROM pre_mortems") suspend fun clearPreMortems()
+    @Query("DELETE FROM kpt_retros") suspend fun clearKptRetros()
+    @Query("DELETE FROM energy_logs") suspend fun clearEnergyLogs()
+    @Query("DELETE FROM distractions") suspend fun clearDistractions()
+    @Query("DELETE FROM shutdown_logs") suspend fun clearShutdownLogs()
 }
 
 @Database(
     entities = [
         TaskEntity::class,
+        OkrGoalEntity::class,
+        AvoidItemEntity::class,
         HabitEntity::class,
         WoopGoalEntity::class,
         PreMortemEntity::class,
         KptRetroEntity::class,
+        EnergyLogEntity::class,
         DistractionEntity::class,
         ShutdownLogEntity::class
     ],
-    version = 3,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -92,7 +131,7 @@ abstract class AppDatabase : RoomDatabase() {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
-                    "zamansaz_pro_v4_apex.db"
+                    "zamansaz_pro_v7_legends.db"
                 ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
             }
         }

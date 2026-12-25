@@ -10,7 +10,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -18,11 +20,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
+import ir.zamansaz.pro.music.MusicViewModel
 import ir.zamansaz.pro.service.BiometricLockHelper
 import ir.zamansaz.pro.ui.screens.*
+import ir.zamansaz.pro.ui.theme.TealDeep
+import ir.zamansaz.pro.ui.theme.TealNeon
 import ir.zamansaz.pro.ui.theme.ZamanSazTheme
 import ir.zamansaz.pro.viewmodel.FocusMode
 import ir.zamansaz.pro.viewmodel.PlannerViewModel
@@ -36,10 +44,11 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val initialTab = intent?.getIntExtra(EXTRA_OPEN_TAB, 0)?.coerceIn(0, 4) ?: 0
+        val initialTab = intent?.getIntExtra(EXTRA_OPEN_TAB, 0)?.coerceIn(0, 5) ?: 0
 
         setContent {
             val vm: PlannerViewModel = viewModel()
+            val musicVm: MusicViewModel = viewModel()
             val dark by vm.darkTheme.collectAsState()
             val dynamic by vm.dynamicColor.collectAsState()
             val biometricEnabled by vm.biometricEnabled.collectAsState()
@@ -75,7 +84,7 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 } else {
-                    ZamanSazRoot(vm = vm, initialTab = initialTab)
+                    ZamanSazRoot(vm = vm, musicVm = musicVm, initialTab = initialTab)
                 }
             }
         }
@@ -84,16 +93,15 @@ class MainActivity : FragmentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ZamanSazRoot(vm: PlannerViewModel, initialTab: Int = 0) {
+fun ZamanSazRoot(vm: PlannerViewModel, musicVm: MusicViewModel, initialTab: Int = 0) {
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(initialTab) }
     var showShutdown by remember { mutableStateOf(false) }
     val statusMsg by vm.statusMessage.collectAsState()
+    val musicToast by musicVm.toastMsg.collectAsState()
+    val musicPlayback by musicVm.playback.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val calendarPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) vm.refreshDeviceCalendar()
-    }
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     // Persian Voice-to-Task Capture (fa-IR)
@@ -145,7 +153,6 @@ fun ZamanSazRoot(vm: PlannerViewModel, initialTab: Int = 0) {
         try {
             voiceLauncher.launch(intent)
         } catch (_: Exception) {
-            // Device without speech recognizer
         }
     }
 
@@ -162,11 +169,18 @@ fun ZamanSazRoot(vm: PlannerViewModel, initialTab: Int = 0) {
         }
     }
 
+    LaunchedEffect(musicToast) {
+        musicToast?.let {
+            snackbarHostState.showSnackbar(it)
+            musicVm.clearToast()
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text("زمان‌ساز پرو APEX", style = MaterialTheme.typography.titleLarge) },
+                title = { Text("زمان‌ساز پرو", style = MaterialTheme.typography.titleLarge) },
                 actions = {
                     IconButton(onClick = { launchPersianVoiceCapture() }) {
                         Icon(Icons.Rounded.Mic, contentDescription = "ثبت صوتی فارسی")
@@ -176,21 +190,52 @@ fun ZamanSazRoot(vm: PlannerViewModel, initialTab: Int = 0) {
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                val items = listOf(
-                    Triple("امروز", Icons.Rounded.WbSunny, 0),
-                    Triple("تقویم", Icons.Rounded.CalendarMonth, 1),
-                    Triple("ماتریس", Icons.Rounded.GridView, 2),
-                    Triple("تمرکز", Icons.Rounded.Timer, 3),
-                    Triple("تعادل", Icons.Rounded.Tune, 4)
-                )
-                items.forEach { (label, icon, idx) ->
-                    NavigationBarItem(
-                        selected = tab == idx,
-                        onClick = { tab = idx },
-                        icon = { Icon(icon, contentDescription = label) },
-                        label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+            Column {
+                // Persistent Mini-Player Bar when music is active and user is browsing planner tabs
+                val activeTrack = musicPlayback.currentTrack
+                if (activeTrack != null && tab != 4) {
+                    Surface(
+                        color = TealDeep.copy(alpha = 0.25f),
+                        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                        modifier = Modifier.fillMaxWidth().clickable { tab = 4 }
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.GraphicEq, null, tint = TealNeon, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(activeTrack.title, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(activeTrack.artist, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { musicVm.togglePlayPause() }, modifier = Modifier.size(34.dp)) {
+                                Icon(if (musicPlayback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = TealNeon)
+                            }
+                            IconButton(onClick = { musicVm.nextTrack() }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.SkipNext, null, tint = TealNeon)
+                            }
+                        }
+                    }
+                }
+
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    val items = listOf(
+                        Triple("امروز", Icons.Rounded.WbSunny, 0),
+                        Triple("تقویم", Icons.Rounded.CalendarMonth, 1),
+                        Triple("ماتریس", Icons.Rounded.GridView, 2),
+                        Triple("تمرکز", Icons.Rounded.Timer, 3),
+                        Triple("موزیک", Icons.Rounded.Headphones, 4),
+                        Triple("تعادل", Icons.Rounded.Tune, 5)
                     )
+                    items.forEach { (label, icon, idx) ->
+                        NavigationBarItem(
+                            selected = tab == idx,
+                            onClick = { tab = idx },
+                            icon = { Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp)) },
+                            label = { Text(label, fontSize = 10.sp, maxLines = 1) }
+                        )
+                    }
                 }
             }
         }
@@ -203,16 +248,14 @@ fun ZamanSazRoot(vm: PlannerViewModel, initialTab: Int = 0) {
                     onStartFocus = { id -> vm.selectFocusMode(FocusMode.POMODORO, id, autoStart = false); tab = 3 },
                     onOpenShutdown = { showShutdown = true }
                 )
-                1 -> CalendarScreen(
-                    vm = vm,
-                    onRequestCalendarPermission = { calendarPermLauncher.launch(Manifest.permission.READ_CALENDAR) }
-                )
+                1 -> CalendarScreen(vm = vm)
                 2 -> MatrixWoopScreen(
                     vm = vm,
                     onVoiceCapture = { launchPersianVoiceCapture() }
                 )
                 3 -> FocusScreen(vm)
-                4 -> AnalyticsAndSettingsScreen(
+                4 -> MusicScreen(musicVm = musicVm)
+                5 -> AnalyticsAndSettingsScreen(
                     vm = vm,
                     onExportBackup = { exportBackupLauncher.launch("zamansaz_pro_backup.json") },
                     onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain")) }

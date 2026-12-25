@@ -14,14 +14,14 @@ data class BackupPayload(
 )
 
 /**
- * Zero-dependency offline JSON Backup & Restore engine for ZamanSaz Pro v4.0 APEX.
+ * Zero-dependency offline JSON Backup & Restore engine for ZamanSaz Pro v7.0 LEGENDS.
  */
 object BackupManager {
 
     fun exportToJson(payload: BackupPayload): String {
         val root = JSONObject()
         root.put("app", "ZamanSazPro")
-        root.put("version", "4.0.0-APEX")
+        root.put("version", "7.0.0-LEGENDS")
         root.put("exportedAt", System.currentTimeMillis())
 
         val tasksArr = JSONArray()

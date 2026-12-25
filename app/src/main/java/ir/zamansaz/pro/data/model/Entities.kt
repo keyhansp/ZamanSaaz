@@ -23,6 +23,23 @@ enum class RecurrenceType(val code: String, val label: String) {
     SPACED("SPACED", "مرور با فاصله (۱-۳-۷-۱۴-۳۰)")
 }
 
+data class SubtaskItem(val title: String, val done: Boolean)
+
+fun parseSubtasks(raw: String): List<SubtaskItem> {
+    if (raw.isBlank()) return emptyList()
+    return raw.lines().filter { it.isNotBlank() }.map { line ->
+        val idx = line.lastIndexOf('|')
+        if (idx > 0) {
+            SubtaskItem(line.substring(0, idx), line.substring(idx + 1) == "1")
+        } else {
+            SubtaskItem(line, false)
+        }
+    }
+}
+
+fun encodeSubtasks(items: List<SubtaskItem>): String =
+    items.joinToString("\n") { "${it.title.replace("|", " ")}|${if (it.done) "1" else "0"}" }
+
 @Entity(tableName = "tasks")
 data class TaskEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -41,7 +58,30 @@ data class TaskEntity(
     val scheduledStart: String = "",        // HH:mm
     val recurrenceRule: String = "NONE",    // NONE, DAILY, WEEKLY, MONTHLY, SPACED
     val srStage: Int = 0,                   // مرحله مرور با فاصله (Cepeda et al. 2006)
+    val subtasksRaw: String = "",           // ریزگام‌های تیک‌خوردنی (Cognitive Offloading)
     val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "okr_goals")
+data class OkrGoalEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val goalType: String = "LEARNING",      // LEARNING or PERFORMANCE
+    val currentValue: Int = 0,
+    val targetValue: Int = 10,
+    val unit: String = "واحد"
+)
+
+/**
+ * 5/25 Two-List Method ("Avoid-At-All-Cost" List):
+ * Stores tempting but secondary goals (items 6..25) explicitly locked away
+ * so they do not steal focus from the Top 5 priorities.
+ */
+@Entity(tableName = "avoid_items")
+data class AvoidItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val reason: String = "تا پایان ۵ هدف اصلی ممنوع"
 )
 
 @Entity(tableName = "habits")
@@ -58,30 +98,22 @@ data class HabitEntity(
 data class WoopGoalEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val wish: String,
-    val intrinsicWhy: String = "",          // نظریه خودتعیین‌گری (Deci & Ryan)
+    val intrinsicWhy: String = "",
     val outcome: String,
     val obstacle: String,
     val plan: String,
-    val sprintWeek: Int = 1                 // اسپرینت ۱۲ هفته‌ای (1..12)
+    val sprintWeek: Int = 1
 )
 
-/**
- * Project Pre-Mortem Risk Analysis (Gary Klein, 2007, HBR).
- * Prospective hindsight ("imagine it already failed — why?") increases
- * risk identification accuracy by ~30%.
- */
 @Entity(tableName = "pre_mortems")
 data class PreMortemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val projectTitle: String,
     val failureCause: String,
     val preventionPlan: String,
-    val riskLevel: Int = 2                  // 1 = کم، 2 = متوسط، 3 = بالا
+    val riskLevel: Int = 2
 )
 
-/**
- * Weekly KPT Retrospective (Keep / Problem / Try).
- */
 @Entity(tableName = "kpt_retros")
 data class KptRetroEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -89,6 +121,14 @@ data class KptRetroEntity(
     val keepText: String,
     val problemText: String,
     val tryText: String
+)
+
+@Entity(tableName = "energy_logs")
+data class EnergyLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val dateKey: String,
+    val energyLevel: Int,
+    val moodLabel: String
 )
 
 @Entity(tableName = "distractions")
@@ -104,6 +144,6 @@ data class ShutdownLogEntity(
     val dateLabel: String,
     val rating: Int,
     val win: String,
-    val selfForgivenessNote: String = "",   // خودبخشودگی (Wohl, Pychyl & Bennett 2010)
+    val selfForgivenessNote: String = "",
     val lesson: String
 )

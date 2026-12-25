@@ -15,26 +15,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ir.zamansaz.pro.service.DeviceCalendarSync
 import ir.zamansaz.pro.ui.theme.*
 import ir.zamansaz.pro.util.JalaliDate
 import ir.zamansaz.pro.util.JalaliDay
+import ir.zamansaz.pro.util.SecularIranCalendar
 import ir.zamansaz.pro.viewmodel.PlannerViewModel
 
 @Composable
-fun CalendarScreen(
-    vm: PlannerViewModel,
-    onRequestCalendarPermission: () -> Unit
-) {
-    val context = LocalContext.current
+fun CalendarScreen(vm: PlannerViewModel) {
     val tasks by vm.tasks.collectAsState()
     val selectedDate by vm.selectedDate.collectAsState()
-    val deviceEvents by vm.deviceEvents.collectAsState()
 
     var viewYear by remember { mutableIntStateOf(selectedDate.year) }
     var viewMonth by remember { mutableIntStateOf(selectedDate.month) }
@@ -46,6 +40,7 @@ fun CalendarScreen(
     val selectedKey = selectedDate.key()
     val tasksForSelectedDay = tasks.filter { it.scheduledDateJalali == selectedKey }
     val daysWithTasks = tasks.map { it.scheduledDateJalali }.toSet()
+    val selectedInfo = SecularIranCalendar.getDayInfo(selectedDate)
     val freshStartMsg = JalaliDate.freshStartLandmark(selectedDate)
 
     LazyColumn(
@@ -53,24 +48,7 @@ fun CalendarScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp)
     ) {
-        // Fresh Start Effect Banner (Dai, Milkman & Riis, 2014)
-        if (freshStartMsg != null) {
-            item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-                ) {
-                    Text(
-                        text = freshStartMsg,
-                        modifier = Modifier.padding(14.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
-        // Monthly Jalali Calendar Card
+        // Monthly Jalali Secular Calendar Card (Red = Official Iran Holiday / Friday)
         item {
             Card(shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -97,15 +75,15 @@ fun CalendarScreen(
                         }) { Icon(Icons.Rounded.ChevronLeft, contentDescription = "ماه بعد") }
                     }
 
-                    // Weekday headers
+                    // Weekday headers (Friday highlighted in red)
                     Row(Modifier.fillMaxWidth()) {
-                        JalaliDate.shortWeekDays.forEach { wd ->
+                        JalaliDate.shortWeekDays.forEachIndexed { idx, wd ->
                             Text(
                                 wd,
                                 modifier = Modifier.weight(1f),
                                 textAlign = TextAlign.Center,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (idx == 6) RoseAlert else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -120,9 +98,12 @@ fun CalendarScreen(
                                 val dayNum = cellIndex - startOffset + 1
                                 if (dayNum in 1..daysCount) {
                                     val cellDay = JalaliDay(viewYear, viewMonth, dayNum)
+                                    val dayInfo = SecularIranCalendar.getDayInfo(cellDay)
                                     val isSelected = cellDay == selectedDate
                                     val isToday = cellDay == today
                                     val hasTasks = daysWithTasks.contains(cellDay.key())
+                                    val hasOccasion = dayInfo.occasions.isNotEmpty()
+
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
@@ -130,8 +111,9 @@ fun CalendarScreen(
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(
                                                 when {
-                                                    isSelected -> TealDeep
+                                                    isSelected -> if (dayInfo.isOfficialHoliday) RoseAlert else TealDeep
                                                     isToday -> MaterialTheme.colorScheme.primaryContainer
+                                                    dayInfo.isOfficialHoliday -> RoseAlert.copy(alpha = 0.14f)
                                                     else -> Color.Transparent
                                                 }
                                             )
@@ -141,17 +123,33 @@ fun CalendarScreen(
                                     ) {
                                         Text(
                                             JalaliDate.toPersianDigits(dayNum),
-                                            color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
-                                            fontWeight = if (isSelected || isToday) FontWeight.ExtraBold else FontWeight.Medium,
+                                            color = when {
+                                                isSelected -> Color.White
+                                                dayInfo.isOfficialHoliday -> RoseAlert
+                                                else -> MaterialTheme.colorScheme.onSurface
+                                            },
+                                            fontWeight = if (isSelected || isToday || dayInfo.isOfficialHoliday) FontWeight.ExtraBold else FontWeight.Medium,
                                             fontSize = 13.sp
                                         )
                                         Spacer(Modifier.height(3.dp))
-                                        Box(
-                                            Modifier
-                                                .size(5.dp)
-                                                .clip(CircleShape)
-                                                .background(if (hasTasks) (if (isSelected) Color.White else TealNeon) else Color.Transparent)
-                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            if (hasTasks) {
+                                                Box(
+                                                    Modifier
+                                                        .size(5.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (isSelected) Color.White else TealNeon)
+                                                )
+                                            }
+                                            if (hasOccasion && !dayInfo.isOfficialHoliday) {
+                                                Box(
+                                                    Modifier
+                                                        .size(5.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (isSelected) Color.White else AmberWarm)
+                                                )
+                                            }
+                                        }
                                     }
                                 } else {
                                     Spacer(Modifier.weight(1f))
@@ -163,23 +161,62 @@ fun CalendarScreen(
             }
         }
 
-        // Google / Android Calendar Sync Strip
+        // Official Holiday Status + Secular/Ancient Iranian Occasions Card
         item {
-            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (selectedInfo.isOfficialHoliday) RoseAlert.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface
+                )
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("📅 همگام‌سازی تقویم گوگل / گوشی", style = MaterialTheme.typography.titleMedium)
-                        FilledTonalButton(onClick = onRequestCalendarPermission, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                            Text("بروزرسانی", fontSize = 11.sp)
+                        Text(JalaliDate.formatDay(selectedDate), style = MaterialTheme.typography.titleMedium)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selectedInfo.isOfficialHoliday) RoseAlert else EmeraldOk.copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                if (selectedInfo.isOfficialHoliday) "🔴 تعطیل رسمی ایران" else "🟢 روز کاری (غیرتعطیل)",
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selectedInfo.isOfficialHoliday) Color.White else EmeraldOk
+                            )
                         }
                     }
-                    if (deviceEvents.isEmpty()) {
-                        Text("برای نمایش جلسات Google Calendar روی دکمه بروزرسانی بزنید و مجوز تقویم را تایید کنید.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        deviceEvents.forEach { ev ->
-                            Text("• ${JalaliDate.toPersianDigits(ev.startTimeText)} — ${ev.title} (${JalaliDate.toPersianDigits(ev.durationMin)} د)", style = MaterialTheme.typography.bodyMedium)
-                        }
+                    if (selectedInfo.holidayReason != null) {
+                        Text(
+                            "علت تعطیلی: ${selectedInfo.holidayReason}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = RoseAlert
+                        )
                     }
+                    if (selectedInfo.occasions.isNotEmpty()) {
+                        selectedInfo.occasions.forEach { occ ->
+                            Text("• $occ", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    } else if (!selectedInfo.isOfficialHoliday) {
+                        Text("مناسبت خاصی ثبت نشده — روز عادی کاری.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+
+        // Fresh Start Effect Banner (Dai, Milkman & Riis, 2014)
+        if (freshStartMsg != null) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Text(
+                        text = freshStartMsg,
+                        modifier = Modifier.padding(14.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -222,9 +259,6 @@ fun CalendarScreen(
                         }
                         IconButton(onClick = { vm.scheduleAlarmForTask(t) }) {
                             Icon(Icons.Rounded.NotificationsActive, contentDescription = "یادآور", tint = AmberWarm)
-                        }
-                        IconButton(onClick = { DeviceCalendarSync.exportTaskToGoogleCalendar(context, t.title, t.ifThen, t.estMinutes) }) {
-                            Icon(Icons.Rounded.EventAvailable, contentDescription = "ارسال به گوگل کلندر", tint = TealNeon)
                         }
                     }
                 }

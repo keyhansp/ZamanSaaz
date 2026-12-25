@@ -6,11 +6,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ir.zamansaz.pro.data.local.AppDatabase
 import ir.zamansaz.pro.data.model.*
-import ir.zamansaz.pro.service.DeviceCalendarEvent
-import ir.zamansaz.pro.service.DeviceCalendarSync
 import ir.zamansaz.pro.service.DigitalWellbeingSnapshot
 import ir.zamansaz.pro.service.DigitalWellbeingTracker
 import ir.zamansaz.pro.service.DndFocusController
+import ir.zamansaz.pro.service.FocusNoisePlayer
+import ir.zamansaz.pro.service.FocusSoundMode
 import ir.zamansaz.pro.service.ReminderScheduler
 import ir.zamansaz.pro.util.BackupManager
 import ir.zamansaz.pro.util.BackupPayload
@@ -22,28 +22,55 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.util.Calendar
 
 enum class FocusMode(val label: String, val workMinutes: Int, val restMinutes: Int) {
     MICRO("شروع ۲ دقیقه‌ای", 2, 1),
     POMODORO("پومودورو ۲۵/۵", 25, 5),
     DEEP("کار عمیق ۵۰/۱۰", 50, 10),
-    ULTRADIAN("اولترادین ۹۰/۲۰", 90, 20)
+    ULTRADIAN("اولترادین ۹۰/۲۰", 90, 20),
+    FLOWTIME("جریان آزاد (Flowtime)", 0, 5)
 }
 
 data class TimerUiState(
     val mode: FocusMode = FocusMode.POMODORO,
     val remainingSec: Int = 25 * 60,
+    val flowElapsedSec: Int = 0,
     val isRunning: Boolean = false,
     val isWorkPhase: Boolean = true,
     val activeTaskId: Long? = null,
     val minutesToday: Int = 0
 )
 
+object FranklinVirtues {
+    val list = listOf(
+        "اعتدال (خوردن به اندازه)",
+        "سکوت (پرهیز از حرف بیهوده)",
+        "نظم (هر کار در زمان خودش)",
+        "قاطعیت (عمل بی‌وقفه به تصمیم)",
+        "صرفه‌جویی (پرهیز از اسراف)",
+        "سخت‌کوشی (حذف کارهای بیهوده)",
+        "صداقت (اندیشه و گفتار درست)",
+        "عدالت (ادای وظیفه و بی‌آزاری)",
+        "میانه‌روی (دوری از افراط)",
+        "پاکیزگی (آراستگی جسم و محیط)",
+        "آرامش (بی‌اعتنایی به حواشی)",
+        "خویشتن‌داری (تسلط بر نفس)",
+        "فروتنی (یادگیری مستمر)"
+    )
+}
+
 class PlannerViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = AppDatabase.getInstance(application).plannerDao()
     private val prefs = application.getSharedPreferences("zamansaz_prefs", Context.MODE_PRIVATE)
 
     val tasks: StateFlow<List<TaskEntity>> = dao.observeTasks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val okrGoals: StateFlow<List<OkrGoalEntity>> = dao.observeOkrGoals()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val avoidItems: StateFlow<List<AvoidItemEntity>> = dao.observeAvoidItems()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val habits: StateFlow<List<HabitEntity>> = dao.observeHabits()
@@ -58,6 +85,9 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
     val kptRetros: StateFlow<List<KptRetroEntity>> = dao.observeKptRetros()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val energyLogs: StateFlow<List<EnergyLogEntity>> = dao.observeEnergyLogs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val distractions: StateFlow<List<DistractionEntity>> = dao.observeDistractions()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -67,11 +97,11 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
     private val _selectedDate = MutableStateFlow(JalaliDate.today())
     val selectedDate: StateFlow<JalaliDay> = _selectedDate.asStateFlow()
 
-    private val _deviceEvents = MutableStateFlow<List<DeviceCalendarEvent>>(emptyList())
-    val deviceEvents: StateFlow<List<DeviceCalendarEvent>> = _deviceEvents.asStateFlow()
-
     private val _wellbeing = MutableStateFlow(DigitalWellbeingSnapshot(hasPermission = false))
     val wellbeing: StateFlow<DigitalWellbeingSnapshot> = _wellbeing.asStateFlow()
+
+    private val _soundMode = MutableStateFlow(FocusSoundMode.OFF)
+    val soundMode: StateFlow<FocusSoundMode> = _soundMode.asStateFlow()
 
     private val _darkTheme = MutableStateFlow(prefs.getBoolean("dark", true))
     val darkTheme: StateFlow<Boolean> = _darkTheme.asStateFlow()
@@ -85,6 +115,35 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
     private val _autoDndEnabled = MutableStateFlow(prefs.getBoolean("auto_dnd", false))
     val autoDndEnabled: StateFlow<Boolean> = _autoDndEnabled.asStateFlow()
 
+    // Jack Dorsey & Elon Musk Day Theming (Saturday=0 .. Friday=6)
+    private val defaultDayThemes = listOf(
+        "استراتژی و برنامه‌ریزی هفته",
+        "کار عمیق و ساخت محصول/پروژه",
+        "یادگیری و ارتقای مهارت",
+        "ارتباطات، جلسات و همکاری",
+        "تکمیل کارهای نیمه‌تمام و اجرا",
+        "بازنگری، نظم و کارهای شخصی",
+        "استراحت، مطالعه آزاد و بازیابی"
+    )
+    private val _dayThemes = MutableStateFlow(
+        List(7) { idx -> prefs.getString("day_theme_$idx", defaultDayThemes[idx]) ?: defaultDayThemes[idx] }
+    )
+    val dayThemes: StateFlow<List<String>> = _dayThemes.asStateFlow()
+
+    // Benjamin Franklin Morning Intention + 13 Virtues Weekly Grid
+    private val _morningIntention = MutableStateFlow(
+        prefs.getString("franklin_morning_${JalaliDate.today().key()}", "") ?: ""
+    )
+    val morningIntention: StateFlow<String> = _morningIntention.asStateFlow()
+
+    private val _franklinVirtueIdx = MutableStateFlow(prefs.getInt("franklin_virtue_idx", 2))
+    val franklinVirtueIdx: StateFlow<Int> = _franklinVirtueIdx.asStateFlow()
+
+    private val _franklinWeekChecks = MutableStateFlow(
+        List(7) { idx -> prefs.getBoolean("franklin_day_$idx", false) }
+    )
+    val franklinWeekChecks: StateFlow<List<Boolean>> = _franklinWeekChecks.asStateFlow()
+
     private val _chronotype = MutableStateFlow(Chronotype.THIRDBIRD)
     val chronotype: StateFlow<Chronotype> = _chronotype.asStateFlow()
 
@@ -93,8 +152,8 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
 
     private val _wheelScores = MutableStateFlow(
         linkedMapOf(
-            "کار و تحصیل" to 7, "سلامت" to 6, "مالی" to 6, "روابط" to 8,
-            "رشد فردی" to 7, "تفریح" to 5, "آرامش ذهن" to 6, "نظم محیط" to 7
+            "کار و تحصیل" to 5, "سلامت" to 5, "مالی" to 5, "روابط" to 5,
+            "رشد فردی" to 5, "تفریح" to 5, "آرامش ذهن" to 5, "نظم محیط" to 5
         )
     )
     val wheelScores: StateFlow<Map<String, Int>> = _wheelScores.asStateFlow()
@@ -108,81 +167,70 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
     private var timerJob: Job? = null
 
     init {
-        seedInitialDataIfEmpty()
-        refreshDeviceCalendar()
         refreshDigitalWellbeing()
     }
 
-    private fun seedInitialDataIfEmpty() {
-        val todayKey = JalaliDate.today().key()
-        viewModelScope.launch {
-            if (dao.observeTasks().first().isEmpty()) {
-                dao.upsertTask(
-                    TaskEntity(
-                        title = "تکمیل پروژه اصلی (کار عمیق)",
-                        quadrant = "q1", category = "deep", estMinutes = 90, actualMinutes = 50,
-                        isMIT = true, inProgress = true,
-                        scheduledDateJalali = todayKey, scheduledStart = "09:00",
-                        microStep = "فقط سند پروژه را باز کنم و تیتر بخش اول را بنویسم.",
-                        ifThen = "اگر ساعت ۹ شد، سپر DND را روشن می‌کنم و تایمر را می‌زنم.",
-                        temptationBundle = "فقط حین این بلوک، قهوه تخصصی موردعلاقه‌ام را می‌نوشم."
-                    )
-                )
-                dao.upsertTask(
-                    TaskEntity(
-                        title = "مرور مفاهیم تخصصی (تکرار با فاصله)",
-                        quadrant = "q2", category = "learn", estMinutes = 45, actualMinutes = 30,
-                        isMIT = true,
-                        scheduledDateJalali = todayKey, scheduledStart = "11:00",
-                        recurrenceRule = RecurrenceType.SPACED.code,
-                        srStage = 0,
-                        microStep = "۵ فلش‌کارت اول را مرور کنم.",
-                        ifThen = "اگر ساعت ۱۱ شد، مرور فعال را شروع می‌کنم.",
-                        temptationBundle = "با موسیقی بی‌کلام لوفای موردعلاقه."
-                    )
-                )
-                dao.upsertTask(
-                    TaskEntity(
-                        title = "پاسخ دسته‌ای پیام‌ها و ایمیل‌ها",
-                        quadrant = "q3", category = "shallow", estMinutes = 30,
-                        scheduledDateJalali = todayKey, scheduledStart = "14:30",
-                        recurrenceRule = RecurrenceType.DAILY.code,
-                        ifThen = "در بازه افت انرژی تمام پیام‌ها را یکجا پاسخ می‌دهم."
-                    )
-                )
-                dao.upsertHabit(HabitEntity(title = "آب کافی (۸ لیوان)", anchor = "بعد از بیدار شدن", daysDone = 28, weekHits = 6, completedToday = true))
-                dao.upsertHabit(HabitEntity(title = "۳۰ دقیقه ورزش", anchor = "بعد از پایان کار", daysDone = 14, weekHits = 5))
-                dao.upsertHabit(HabitEntity(title = "مطالعه ۲۰ دقیقه‌ای", anchor = "بعد از مسواک شب", daysDone = 41, weekHits = 7, completedToday = true))
-                dao.insertWoop(
-                    WoopGoalEntity(
-                        wish = "روزانه ۲ ساعت کار عمیق در اسپرینت ۱۲ هفته‌ای",
-                        intrinsicWhy = "ساختن آزادی شغلی و احساس تسلط واقعی بر تخصصم",
-                        outcome = "پیشرفت چشمگیر و آرامش کامل عصرگاهی",
-                        obstacle = "وسوسه چک کردن گوشی در کارهای سخت",
-                        plan = "اگر وسوسه آمد، سپر DND و تایمر ۲ دقیقه‌ای را می‌زنم.",
-                        sprintWeek = 2
-                    )
-                )
-                dao.insertPreMortem(
-                    PreMortemEntity(
-                        projectTitle = "تحویل به‌موقع پروژه اصلی فصل",
-                        failureCause = "پراکندگی روی کارهای ریز غیرفوری و برآورد خوش‌بینانه زمان",
-                        preventionPlan = "قفل کردن ۲ بلوک صبحگاهی قبل از چک کردن پیام‌ها + بافر ۳۰٪",
-                        riskLevel = 3
-                    )
-                )
-            }
-        }
+    override fun onCleared() {
+        super.onCleared()
+        FocusNoisePlayer.stop()
     }
+
+    fun todayPersianWeekdayIndex(): Int = when (Calendar.getInstance().get(Calendar.DAY_OF_WEEK)) {
+        Calendar.SATURDAY -> 0
+        Calendar.SUNDAY -> 1
+        Calendar.MONDAY -> 2
+        Calendar.TUESDAY -> 3
+        Calendar.WEDNESDAY -> 4
+        Calendar.THURSDAY -> 5
+        else -> 6
+    }
+
+    fun updateDayTheme(dayIndex: Int, themeText: String) {
+        if (dayIndex !in 0..6) return
+        val copy = _dayThemes.value.toMutableList()
+        copy[dayIndex] = themeText.trim()
+        _dayThemes.value = copy
+        prefs.edit().putString("day_theme_$dayIndex", themeText.trim()).apply()
+    }
+
+    fun saveMorningIntention(text: String) {
+        val clean = text.trim()
+        _morningIntention.value = clean
+        prefs.edit().putString("franklin_morning_${JalaliDate.today().key()}", clean).apply()
+        _statusMessage.value = "🌅 نیت صبحگاهی فرانکلین ثبت شد"
+    }
+
+    fun selectFranklinVirtue(index: Int) {
+        val safe = index.coerceIn(0, FranklinVirtues.list.lastIndex)
+        _franklinVirtueIdx.value = safe
+        prefs.edit().putInt("franklin_virtue_idx", safe).apply()
+    }
+
+    fun toggleFranklinDayCheck(dayIdx: Int) {
+        if (dayIdx !in 0..6) return
+        val copy = _franklinWeekChecks.value.toMutableList()
+        copy[dayIdx] = !copy[dayIdx]
+        _franklinWeekChecks.value = copy
+        prefs.edit().putBoolean("franklin_day_$dayIdx", copy[dayIdx]).apply()
+    }
+
+    fun addAvoidItem(title: String, reason: String = "تا پایان ۵ هدف اصلی ممنوع") = viewModelScope.launch {
+        if (title.isBlank()) return@launch
+        dao.insertAvoidItem(AvoidItemEntity(title = title.trim(), reason = reason.ifBlank { "تا پایان ۵ هدف اصلی ممنوع" }.trim()))
+        _statusMessage.value = "⛔ در لیست ممنوعه ۵/۲۵ قفل شد"
+    }
+
+    fun deleteAvoidItem(item: AvoidItemEntity) = viewModelScope.launch { dao.deleteAvoidItem(item) }
 
     fun selectJalaliDate(day: JalaliDay) { _selectedDate.value = day }
 
-    fun refreshDeviceCalendar() {
-        _deviceEvents.value = DeviceCalendarSync.readTodayEvents(getApplication())
-    }
-
     fun refreshDigitalWellbeing() {
         _wellbeing.value = DigitalWellbeingTracker.readTodaySnapshot(getApplication())
+    }
+
+    fun setSoundMode(mode: FocusSoundMode) {
+        _soundMode.value = mode
+        FocusNoisePlayer.setMode(mode)
     }
 
     fun scheduleAlarmForTask(task: TaskEntity) {
@@ -228,10 +276,28 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /**
-     * Completes a task and automatically spawns the next occurrence when
-     * Recurrence or Spaced Repetition (Cepeda et al., 2006: 1, 3, 7, 14, 30 days) is active.
-     */
+    fun updateTask(updated: TaskEntity) = viewModelScope.launch {
+        dao.upsertTask(updated)
+        if (updated.scheduledStart.isNotBlank()) {
+            ReminderScheduler.scheduleDailyTime(getApplication(), updated.id, updated.title, updated.ifThen, updated.scheduledStart)
+        }
+        _statusMessage.value = "✏️ تغییرات کار ذخیره شد"
+    }
+
+    fun addSubtask(task: TaskEntity, title: String) = viewModelScope.launch {
+        if (title.isBlank()) return@launch
+        val list = parseSubtasks(task.subtasksRaw) + SubtaskItem(title.trim(), false)
+        dao.upsertTask(task.copy(subtasksRaw = encodeSubtasks(list)))
+    }
+
+    fun toggleSubtask(task: TaskEntity, index: Int) = viewModelScope.launch {
+        val list = parseSubtasks(task.subtasksRaw).toMutableList()
+        if (index in list.indices) {
+            list[index] = list[index].copy(done = !list[index].done)
+            dao.upsertTask(task.copy(subtasksRaw = encodeSubtasks(list)))
+        }
+    }
+
     fun toggleTaskComplete(task: TaskEntity) = viewModelScope.launch {
         val nowCompleted = !task.completed
         dao.upsertTask(task.copy(completed = nowCompleted, inProgress = false))
@@ -295,6 +361,27 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
         _statusMessage.value = "✨ چیدمان هوشمند روز مطابق کرونوتایپ و بافر ۷۰٪ انجام شد"
     }
 
+    fun addOkrGoal(title: String, goalType: String, target: Int, unit: String) = viewModelScope.launch {
+        if (title.isBlank()) return@launch
+        dao.upsertOkrGoal(
+            OkrGoalEntity(
+                title = title.trim(),
+                goalType = goalType,
+                currentValue = 0,
+                targetValue = target.coerceAtLeast(1),
+                unit = unit.ifBlank { "واحد" }.trim()
+            )
+        )
+        _statusMessage.value = "🎯 هدف کمّی ثبت شد"
+    }
+
+    fun incrementOkrGoal(goal: OkrGoalEntity, delta: Int = 1) = viewModelScope.launch {
+        val next = (goal.currentValue + delta).coerceIn(0, goal.targetValue)
+        dao.upsertOkrGoal(goal.copy(currentValue = next))
+    }
+
+    fun deleteOkrGoal(goal: OkrGoalEntity) = viewModelScope.launch { dao.deleteOkrGoal(goal) }
+
     fun toggleHabit(habit: HabitEntity) = viewModelScope.launch {
         val nextDone = !habit.completedToday
         dao.upsertHabit(
@@ -309,6 +396,23 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
     fun addHabit(title: String, anchor: String) = viewModelScope.launch {
         if (title.isBlank()) return@launch
         dao.upsertHabit(HabitEntity(title = title.trim(), anchor = anchor.trim()))
+        _statusMessage.value = "✨ عادت جدید «${title.trim()}» اضافه شد"
+    }
+
+    fun deleteHabit(habit: HabitEntity) = viewModelScope.launch {
+        dao.deleteHabit(habit)
+        _statusMessage.value = "🗑️ عادت حذف شد"
+    }
+
+    fun logDailyEnergy(level: Int, mood: String) = viewModelScope.launch {
+        dao.insertEnergyLog(
+            EnergyLogEntity(
+                dateKey = JalaliDate.todayFormatted(),
+                energyLevel = level.coerceIn(1, 5),
+                moodLabel = mood
+            )
+        )
+        _statusMessage.value = "⚡ انرژی امروز (${JalaliDate.toPersianDigits(level)}/۵ • $mood) ثبت شد"
     }
 
     fun addWoop(wish: String, intrinsicWhy: String, outcome: String, obstacle: String, plan: String, week: Int) = viewModelScope.launch {
@@ -382,6 +486,22 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
         _statusMessage.value = "🌙 پایان روز با آرامش و خودبخشودگی ثبت شد"
     }
 
+    fun clearAllData() = viewModelScope.launch {
+        dao.clearTasks()
+        dao.clearOkrGoals()
+        dao.clearAvoidItems()
+        dao.clearHabits()
+        dao.clearWoops()
+        dao.clearPreMortems()
+        dao.clearKptRetros()
+        dao.clearEnergyLogs()
+        dao.clearDistractions()
+        dao.clearShutdownLogs()
+        _timerState.value = TimerUiState()
+        _morningIntention.value = ""
+        _statusMessage.value = "🧹 همه داده‌ها پاک شد — آماده شروع از صفر!"
+    }
+
     fun buildBackupJson(): String = BackupManager.exportToJson(
         BackupPayload(
             tasks = tasks.value,
@@ -414,11 +534,31 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
         _timerState.value = _timerState.value.copy(
             mode = mode,
             isWorkPhase = true,
-            remainingSec = mode.workMinutes * 60,
+            remainingSec = if (mode == FocusMode.FLOWTIME) 0 else mode.workMinutes * 60,
+            flowElapsedSec = 0,
             isRunning = false,
             activeTaskId = taskId
         )
         if (autoStart) toggleTimer()
+    }
+
+    fun finishFlowtimeAndRest() = viewModelScope.launch {
+        timerJob?.cancel()
+        if (_autoDndEnabled.value) DndFocusController.restoreNormalMode(getApplication())
+        val st = _timerState.value
+        val earnedMin = (st.flowElapsedSec / 60).coerceAtLeast(1)
+        val restMin = (earnedMin / 5).coerceIn(3, 25)
+        tasks.value.find { it.id == st.activeTaskId }?.let { t ->
+            dao.upsertTask(t.copy(actualMinutes = t.actualMinutes + earnedMin))
+        }
+        _timerState.value = st.copy(
+            isRunning = false,
+            isWorkPhase = false,
+            remainingSec = restMin * 60,
+            flowElapsedSec = 0,
+            minutesToday = st.minutesToday + earnedMin
+        )
+        _statusMessage.value = "🌊 ${JalaliDate.toPersianDigits(earnedMin)} دقیقه جریان آزاد ثبت شد — ${JalaliDate.toPersianDigits(restMin)} دقیقه استراحت متناسب آماده است!"
     }
 
     fun toggleTimer() {
@@ -435,26 +575,36 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
         _timerState.value = current.copy(isRunning = true)
         timerJob?.cancel()
         timerJob = viewModelScope.launch {
-            while (_timerState.value.isRunning && _timerState.value.remainingSec > 0) {
-                delay(1000)
-                _timerState.value = _timerState.value.copy(remainingSec = _timerState.value.remainingSec - 1)
-            }
-            if (_timerState.value.remainingSec == 0) {
-                val st = _timerState.value
-                if (st.isWorkPhase) {
-                    if (_autoDndEnabled.value) DndFocusController.restoreNormalMode(getApplication())
-                    val earned = st.mode.workMinutes
-                    tasks.value.find { it.id == st.activeTaskId }?.let { t ->
-                        dao.upsertTask(t.copy(actualMinutes = t.actualMinutes + earned))
+            if (_timerState.value.mode == FocusMode.FLOWTIME && _timerState.value.isWorkPhase) {
+                while (_timerState.value.isRunning) {
+                    delay(1000)
+                    _timerState.value = _timerState.value.copy(flowElapsedSec = _timerState.value.flowElapsedSec + 1)
+                }
+            } else {
+                while (_timerState.value.isRunning && _timerState.value.remainingSec > 0) {
+                    delay(1000)
+                    _timerState.value = _timerState.value.copy(remainingSec = _timerState.value.remainingSec - 1)
+                }
+                if (_timerState.value.remainingSec == 0) {
+                    val st = _timerState.value
+                    if (st.isWorkPhase) {
+                        if (_autoDndEnabled.value) DndFocusController.restoreNormalMode(getApplication())
+                        val earned = st.mode.workMinutes
+                        tasks.value.find { it.id == st.activeTaskId }?.let { t ->
+                            dao.upsertTask(t.copy(actualMinutes = t.actualMinutes + earned))
+                        }
+                        _timerState.value = st.copy(
+                            isRunning = false, isWorkPhase = false,
+                            remainingSec = st.mode.restMinutes * 60,
+                            minutesToday = st.minutesToday + earned
+                        )
+                        _statusMessage.value = "🌿 وقت استراحت کوتاه و تنفس ۴-۴-۴-۴ برای بازیابی انرژی (Albulescu 2022)"
+                    } else {
+                        _timerState.value = st.copy(
+                            isRunning = false, isWorkPhase = true,
+                            remainingSec = if (st.mode == FocusMode.FLOWTIME) 0 else st.mode.workMinutes * 60
+                        )
                     }
-                    _timerState.value = st.copy(
-                        isRunning = false, isWorkPhase = false,
-                        remainingSec = st.mode.restMinutes * 60,
-                        minutesToday = st.minutesToday + earned
-                    )
-                    _statusMessage.value = "🌿 وقت استراحت کوتاه و تنفس ۴-۴-۴-۴ برای بازیابی انرژی (Albulescu 2022)"
-                } else {
-                    _timerState.value = st.copy(isRunning = false, isWorkPhase = true, remainingSec = st.mode.workMinutes * 60)
                 }
             }
         }
@@ -464,7 +614,11 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
         timerJob?.cancel()
         if (_autoDndEnabled.value) DndFocusController.restoreNormalMode(getApplication())
         val st = _timerState.value
-        _timerState.value = st.copy(isRunning = false, remainingSec = (if (st.isWorkPhase) st.mode.workMinutes else st.mode.restMinutes) * 60)
+        _timerState.value = st.copy(
+            isRunning = false,
+            flowElapsedSec = 0,
+            remainingSec = if (st.mode == FocusMode.FLOWTIME && st.isWorkPhase) 0 else (if (st.isWorkPhase) st.mode.workMinutes else st.mode.restMinutes) * 60
+        )
     }
 
     fun setDarkTheme(enabled: Boolean) { _darkTheme.value = enabled; prefs.edit().putBoolean("dark", enabled).apply() }

@@ -13,8 +13,8 @@ android {
         applicationId = "ir.zamansaz.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "4.0.0-APEX"
+        versionCode = 8
+        versionName = "8.0.0-SONIC"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -67,4 +67,10 @@ dependencies {
 
     // WorkManager for Background Rollover & Reminders
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+
+    // AndroidX Media3 ExoPlayer + MediaSession (jetAudio-class Audiophile Music Engine)
+    val media3Version = "1.4.1"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-session:$media3Version")
+    implementation("androidx.media3:media3-common:$media3Version")
 }
