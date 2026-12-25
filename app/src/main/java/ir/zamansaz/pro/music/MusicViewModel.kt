@@ -124,6 +124,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
     private val _playback = MutableStateFlow(MusicPlaybackState())
     val playback: StateFlow<MusicPlaybackState> = _playback.asStateFlow()
 
+    private val _miniPlayerDismissed = MutableStateFlow(false)
+    val miniPlayerDismissed: StateFlow<Boolean> = _miniPlayerDismissed.asStateFlow()
+
     private val _dsp = MutableStateFlow(MusicDspState())
     val dsp: StateFlow<MusicDspState> = _dsp.asStateFlow()
 
@@ -259,6 +262,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _playback.value = _playback.value.copy(isPlaying = isPlaying)
                 if (isPlaying) {
+                    _miniPlayerDismissed.value = false
                     val sid = player.audioSessionId
                     if (sid > 0) dspEngine.attachToSession(sid)
                     bindMediaSessionService()
@@ -533,8 +537,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         playQueue(list, idx)
     }
 
+    fun dismissMiniPlayer() {
+        try {
+            exoPlayer?.pause()
+        } catch (_: Exception) {}
+        _miniPlayerDismissed.value = true
+        refreshMusicWidget()
+    }
+
     fun playQueue(tracks: List<AudioTrackItem>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
+        _miniPlayerDismissed.value = false
         val player = ensurePlayerReady()
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         _queue.value = tracks
@@ -572,6 +585,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
                 player.pause()
             }
         } else {
+            _miniPlayerDismissed.value = false
             if (fadeSec > 0) {
                 player.volume = 0.05f
                 player.play()
@@ -1571,7 +1585,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         val p = exoPlayer ?: return
         val curPos = p.currentPosition
         val wasPlaying = p.isPlaying
-p.setMediaItems(newList.map { toMediaItem(it) }, 0, curPos)
+        p.setMediaItems(newList.map { toMediaItem(it) }, 0, curPos)
         p.prepare()
         if (wasPlaying) p.play()
         _toastMsg.value = "🎲 Queue re-shuffled (${newList.size} tracks)"

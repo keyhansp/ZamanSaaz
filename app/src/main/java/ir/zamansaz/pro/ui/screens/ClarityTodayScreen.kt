@@ -1,6 +1,11 @@
 package ir.zamansaz.pro.ui.screens
 
 import androidx.compose.foundation.background
+import kotlinx.coroutines.delay
+import ir.zamansaz.pro.ui.components.WheelTimePickerDialog
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -56,6 +61,7 @@ fun ClarityTodayScreen(
     var quickInput by remember { mutableStateOf("") }
     var captureDest by remember { mutableIntStateOf(0) } // 0=Today, 1=Tomorrow, 2=Inbox
     var captureQuickTime by remember { mutableStateOf("") }
+    var showCaptureWheelTimePicker by remember { mutableStateOf(false) }
     var captureQuickTag by remember { mutableStateOf("") }
     var activeTagFilter by remember { mutableStateOf<String?>(null) }
 
@@ -145,10 +151,17 @@ fun ClarityTodayScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)
             ) {
-                // Header: Date + Capacity Realism Bar
+                // Header: Date + Daily Completion Progress Chart (Donut % + Completed Tasks List)
                 item {
+                    val totalTodayCount = todayTasks.size
+                    val doneTodayList = todayTasks.filter { it.completed }
+                    val doneTodayCount = doneTodayList.size
+                    val completionRatio = if (totalTodayCount > 0) doneTodayCount.toFloat() / totalTodayCount.toFloat() else 0f
+                    val completionPct = (completionRatio * 100f).toInt()
+                    val totalSpentTodayMin = todayTasks.sumOf { it.actualMinutes }
+
                     Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column {
                                     Text(JalaliDate.todayFormatted(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -162,25 +175,129 @@ fun ClarityTodayScreen(
                                 }
                             }
 
-                            val plannedH = String.format("%.1f", plannedMinsToday / 60f)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(
-                                    "ظرفیت امروز: ${JalaliDate.toPersianDigits(plannedH)} از ${JalaliDate.toPersianDigits(workHours)} ساعت",
-                                    fontSize = 11.sp,
-                                    color = if (overbooked) RoseAlert else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = if (overbooked) FontWeight.Bold else FontWeight.Normal
-                                )
-                                if (realismPct != null) {
-                                    Text("دقت تخمین: ${JalaliDate.toPersianDigits(realismPct)}٪", fontSize = 11.sp, color = TealNeon)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                // Circular Donut Progress Chart
+                                Box(
+                                    modifier = Modifier.size(78.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                    val arcColor = when {
+                                        completionPct >= 100 && totalTodayCount > 0 -> EmeraldOk
+                                        completionPct >= 50 -> TealNeon
+                                        else -> AmberWarm
+                                    }
+                                    Canvas(modifier = Modifier.fillMaxSize().padding(4.dp)) {
+                                        val strokeWidth = 9.dp.toPx()
+                                        drawArc(
+                                            color = trackColor,
+                                            startAngle = -90f,
+                                            sweepAngle = 360f,
+                                            useCenter = false,
+                                            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                                        )
+                                        if (completionRatio > 0f) {
+                                            drawArc(
+                                                color = arcColor,
+                                                startAngle = -90f,
+                                                sweepAngle = 360f * completionRatio.coerceIn(0f, 1f),
+                                                useCenter = false,
+                                                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                                            )
+                                        }
+                                    }
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            "${JalaliDate.toPersianDigits(completionPct)}٪",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 16.sp,
+                                            color = if (completionPct >= 100 && totalTodayCount > 0) EmeraldOk else TealNeon
+                                        )
+                                        Text(
+                                            "انجام‌شده",
+                                            fontSize = 8.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                // Daily Progress Summary
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        if (totalTodayCount == 0) {
+                                            "هنوز کاری برای امروز ثبت نشده"
+                                        } else {
+                                            "پیشرفت امروز: ${JalaliDate.toPersianDigits(doneTodayCount)} از ${JalaliDate.toPersianDigits(totalTodayCount)} کار"
+                                        },
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { completionRatio.coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+                                        color = if (completionPct >= 100 && totalTodayCount > 0) EmeraldOk else TealNeon
+                                    )
+                                    if (totalSpentTodayMin > 0) {
+                                        Text(
+                                            "⏱ زمان صرف‌شده امروز: ${JalaliDate.toPersianDigits(totalSpentTodayMin)} دقیقه",
+                                            fontSize = 11.sp,
+                                            color = AmberWarm,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    } else if (totalTodayCount > 0 && doneTodayCount == totalTodayCount) {
+                                        Text("🎉 تمام کارهای امروز با موفقیت انجام شد!", fontSize = 11.sp, color = EmeraldOk, fontWeight = FontWeight.SemiBold)
+                                    } else if (totalTodayCount > 0) {
+                                        val rem = totalTodayCount - doneTodayCount
+                                        Text("${JalaliDate.toPersianDigits(rem)} کار باقی‌مانده برای امروز", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                             }
-                            LinearProgressIndicator(
-                                progress = { loadRatio.coerceAtMost(1f) },
-                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
-                                color = if (overbooked) RoseAlert else TealNeon
-                            )
-                            if (overbooked) {
-                                Text("⚠️ برنامه امروز بیش از ظرفیت واقعی است؛ چند کار را به فردا یا اینباکس بفرست.", fontSize = 10.sp, color = RoseAlert)
+
+                            // Compact list of tasks completed today
+                            if (doneTodayList.isNotEmpty()) {
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                Text(
+                                    "✅ کارهای انجام‌شده امروز:",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldOk
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(doneTodayList, key = { "done_chip_${it.id}" }) { doneTask ->
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = EmeraldOk.copy(alpha = 0.14f)
+                                        ) {
+                                            Row(
+                                                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.CheckCircle, null, tint = EmeraldOk, modifier = Modifier.size(13.dp))
+                                                Text(
+                                                    doneTask.title,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.widthIn(max = 150.dp)
+                                                )
+                                                if (doneTask.actualMinutes > 0) {
+                                                    Text(
+                                                        "(${JalaliDate.toPersianDigits(doneTask.actualMinutes)} د)",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = AmberWarm
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -246,11 +363,16 @@ fun ClarityTodayScreen(
                                 item { FilterChip(selected = captureDest == 0, onClick = { captureDest = 0 }, label = { Text("☀️ امروز", fontSize = 10.sp) }) }
                                 item { FilterChip(selected = captureDest == 1, onClick = { captureDest = 1 }, label = { Text("📅 فردا", fontSize = 10.sp) }) }
                                 item { FilterChip(selected = captureDest == 2, onClick = { captureDest = 2 }, label = { Text("📥 اینباکس", fontSize = 10.sp) }) }
-                                items(listOf("09:00", "14:00", "20:00")) { t ->
+                                item {
                                     FilterChip(
-                                        selected = captureQuickTime == t,
-                                        onClick = { captureQuickTime = if (captureQuickTime == t) "" else t },
-                                        label = { Text("⏰ ${JalaliDate.toPersianDigits(t)}", fontSize = 10.sp) }
+                                        selected = captureQuickTime.isNotBlank(),
+                                        onClick = { showCaptureWheelTimePicker = true },
+                                        label = {
+                                            Text(
+                                                if (captureQuickTime.isBlank()) "⏰ تنظیم ساعت" else "⏰ ${JalaliDate.toPersianDigits(captureQuickTime)}",
+                                                fontSize = 10.sp
+                                            )
+                                        }
                                     )
                                 }
                                 items(listOf("#۵دقیقه‌ای", "#تلفنی", "#بیرون")) { tg ->
@@ -319,6 +441,8 @@ fun ClarityTodayScreen(
                                 project = task.projectId?.let { projectMap[it] },
                                 onToggleComplete = { vm.toggleTaskComplete(task) },
                                 onToggleReminder = { vm.toggleTaskReminder(task) },
+                                onStartWorkTimer = { vm.startTaskWorkTimer(task) },
+                                onFinishWorkTimer = { vm.finishTaskWorkTimer(task) },
                                 onStartFocus = { onStartFocus(task.id) },
                                 onStartMicro = { onStartMicroFocus(task.id) },
                                 onToggleSubtask = { subIdx -> vm.toggleSubtask(task, subIdx) },
@@ -377,6 +501,8 @@ fun ClarityTodayScreen(
                                     project = task.projectId?.let { projectMap[it] },
                                     onToggleComplete = { vm.toggleTaskComplete(task) },
                                     onToggleReminder = { vm.toggleTaskReminder(task) },
+                                    onStartWorkTimer = { vm.startTaskWorkTimer(task) },
+                                    onFinishWorkTimer = { vm.finishTaskWorkTimer(task) },
                                     onStartFocus = { onStartFocus(task.id) },
                                     onStartMicro = { onStartMicroFocus(task.id) },
                                     onToggleSubtask = { subIdx -> vm.toggleSubtask(task, subIdx) },
@@ -512,7 +638,8 @@ fun ClarityTodayScreen(
                                 }
                                 if (info.occasions.isNotEmpty()) {
                                     Text(
-info.occasions.first(),                                        fontSize = 10.sp,
+                                        info.occasions.first(),
+                                        fontSize = 10.sp,
                                         color = if (info.isOfficialHoliday) RoseAlert else AmberWarm
                                     )
                                 }
@@ -676,6 +803,8 @@ info.occasions.first(),                                        fontSize = 10.sp,
                                 project = activeProject,
                                 onToggleComplete = { vm.toggleTaskComplete(task) },
                                 onToggleReminder = { vm.toggleTaskReminder(task) },
+                                onStartWorkTimer = { vm.startTaskWorkTimer(task) },
+                                onFinishWorkTimer = { vm.finishTaskWorkTimer(task) },
                                 onStartFocus = { onStartFocus(task.id) },
                                 onStartMicro = { onStartMicroFocus(task.id) },
                                 onToggleSubtask = { idx -> vm.toggleSubtask(task, idx) },
@@ -883,12 +1012,33 @@ info.occasions.first(),                                        fontSize = 10.sp,
         )
     }
 
+    if (showCaptureWheelTimePicker) {
+        WheelTimePickerDialog(
+            initialTime = captureQuickTime,
+            title = "تنظیم ساعت کار",
+            onDismiss = { showCaptureWheelTimePicker = false },
+            onClear = { captureQuickTime = ""; showCaptureWheelTimePicker = false },
+            onConfirm = { picked -> captureQuickTime = picked; showCaptureWheelTimePicker = false }
+        )
+    }
+
     // Full Rich Task Editor Dialog (Notes, Tags, Advance Reminder, Project, Recurrence, Subtasks)
     editingTask?.let { t ->
         var title by remember(t.id) { mutableStateOf(t.title) }
         var notes by remember(t.id) { mutableStateOf(t.notes) }
         var tags by remember(t.id) { mutableStateOf(t.tags) }
         var start by remember(t.id) { mutableStateOf(t.scheduledStart) }
+        var showEditWheelTimePicker by remember(t.id) { mutableStateOf(false) }
+
+        if (showEditWheelTimePicker) {
+            WheelTimePickerDialog(
+                initialTime = start,
+                title = "تنظیم ساعت یادآور",
+                onDismiss = { showEditWheelTimePicker = false },
+                onClear = { start = ""; showEditWheelTimePicker = false },
+                onConfirm = { picked -> start = picked; showEditWheelTimePicker = false }
+            )
+        }
         var est by remember(t.id) { mutableStateOf(t.estMinutes.toString()) }
         var leadMin by remember(t.id) { mutableIntStateOf(t.reminderLeadMinutes) }
         var projId by remember(t.id) { mutableStateOf(t.projectId) }
@@ -905,7 +1055,21 @@ info.occasions.first(),                                        fontSize = 10.sp,
                     OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("یادداشت یا لینک") }, minLines = 2)
                     OutlinedTextField(value = tags, onValueChange = { tags = it }, label = { Text("تگ‌ها (مثلاً #تلفنی #بیرون)") }, singleLine = true)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = start, onValueChange = { start = it }, label = { Text("ساعت (HH:mm)") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = { showEditWheelTimePicker = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).height(56.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Schedule, null, tint = TealNeon, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (start.isBlank()) "انتخاب ساعت" else JalaliDate.toPersianDigits(start),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (start.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else TealNeon
+                            )
+                        }
                         OutlinedTextField(value = est, onValueChange = { est = it.filter { c -> c.isDigit() } }, label = { Text("مدت (دقیقه)") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
                     Text("زمان زنگ یادآور:", fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -969,6 +1133,8 @@ private fun ClarityTaskCard(
     project: ProjectEntity?,
     onToggleComplete: () -> Unit,
     onToggleReminder: () -> Unit,
+    onStartWorkTimer: () -> Unit = {},
+    onFinishWorkTimer: () -> Unit = {},
     onStartFocus: () -> Unit,
     onStartMicro: () -> Unit,
     onToggleSubtask: (Int) -> Unit,
@@ -984,15 +1150,37 @@ private fun ClarityTaskCard(
     val tagList = remember(task.tags) { parseTags(task.tags) }
     var addingInlineSub by remember(task.id) { mutableStateOf(false) }
     var inlineSubDraft by remember(task.id) { mutableStateOf("") }
+
+    // Live 1-second ticker when optional task stopwatch is running
+    val isTiming = task.workStartedAtMs > 0L && !task.completed
+    var nowMs by remember(task.workStartedAtMs, isTiming) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(task.workStartedAtMs, isTiming) {
+        while (isTiming) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val elapsedSec = if (isTiming) ((nowMs - task.workStartedAtMs) / 1000L).coerceAtLeast(0L) else 0L
+    val liveTimerLabel = remember(elapsedSec) {
+        val m = elapsedSec / 60L
+        val s = elapsedSec % 60L
+        JalaliDate.toPersianDigits("%02d:%02d".format(m, s))
+    }
+
     Card(
         onClick = onEdit,
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (task.completed) MaterialTheme.colorScheme.surface.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surface
+            containerColor = when {
+                isTiming -> TealDeep.copy(alpha = 0.24f)
+                task.completed -> MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+                else -> MaterialTheme.colorScheme.surface
+            }
         )
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // Free Checkbox: always works independently without requiring Start/Finish or logging minutes
                 Checkbox(checked = task.completed, onCheckedChange = { onToggleComplete() })
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -1002,16 +1190,29 @@ private fun ClarityTaskCard(
                         textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
                         color = if (task.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         if (task.scheduledStart.isNotBlank()) {
                             Text("⏰ ${JalaliDate.toPersianDigits(task.scheduledStart)}", fontSize = 10.sp, color = TealNeon, fontWeight = FontWeight.Bold)
                         }
-                        val timeText = if (task.actualMinutes > 0) {
-                            "${JalaliDate.toPersianDigits(task.actualMinutes)}/${JalaliDate.toPersianDigits(task.estMinutes)} د"
+                        if (task.actualMinutes > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (task.completed) EmeraldOk.copy(alpha = 0.16f) else AmberWarm.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    "⏱ ${JalaliDate.toPersianDigits(task.actualMinutes)} دقیقه انجام‌شده",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (task.completed) EmeraldOk else AmberWarm,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
                         } else {
-                            "${JalaliDate.toPersianDigits(task.estMinutes)} دقیقه"
+                            Text("${JalaliDate.toPersianDigits(task.estMinutes)} دقیقه", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(timeText, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (project != null) {
                             Text("📁 ${project.name}", fontSize = 10.sp, color = AmberWarm, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -1028,18 +1229,44 @@ private fun ClarityTaskCard(
                         Icon(Icons.Rounded.KeyboardArrowDown, "پایین", tint = if (canMoveDown) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f))
                     }
                 } else {
-                    IconButton(onClick = onToggleReminder, modifier = Modifier.size(32.dp)) {
+                    if (!task.completed) {
+                        if (isTiming) {
+                            FilledTonalButton(
+                                onClick = onFinishWorkTimer,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = RoseAlert.copy(alpha = 0.22f),
+                                    contentColor = RoseAlert
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Icon(Icons.Rounded.Stop, "پایان", modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("پایان $liveTimerLabel", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onStartWorkTimer,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = TealDeep.copy(alpha = 0.32f),
+                                    contentColor = TealNeon
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, "شروع", modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(2.dp))
+                                Text("شروع", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    IconButton(onClick = onToggleReminder, modifier = Modifier.size(30.dp)) {
                         Icon(
                             if (task.reminderEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
                             "یادآور",
                             tint = if (task.reminderEnabled) AmberWarm else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
-                    }
-                    if (!task.completed) {
-                        IconButton(onClick = onStartFocus, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Rounded.PlayArrow, "شروع تمرکز", tint = TealNeon, modifier = Modifier.size(22.dp))
-                        }
                     }
                 }
             }

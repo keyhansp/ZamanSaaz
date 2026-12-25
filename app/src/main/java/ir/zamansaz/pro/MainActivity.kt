@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -24,6 +25,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -162,6 +164,7 @@ fun ZamanSazRoot(
     val statusMsg by vm.statusMessage.collectAsState()
     val musicToast by musicVm.toastMsg.collectAsState()
     val musicPlayback by musicVm.playback.collectAsState()
+    val miniPlayerDismissed by musicVm.miniPlayerDismissed.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -287,11 +290,11 @@ fun ZamanSazRoot(
         bottomBar = {
             Column {
                 val activeTrack = musicPlayback.currentTrack
-                if (activeTrack != null && !(tab == 4 && mediaSubTab == 0)) {
+                if (activeTrack != null && !miniPlayerDismissed && !(tab == 4 && mediaSubTab == 0)) {
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Surface(
-                            color = TealDeep.copy(alpha = 0.25f),
-                            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                            color = TealDeep.copy(alpha = 0.28f),
+                            shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .pointerInput(activeTrack.uri) {
@@ -311,20 +314,23 @@ fun ZamanSazRoot(
                                 }
                         ) {
                             Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.GraphicEq, null, tint = TealNeon, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Rounded.GraphicEq, null, tint = TealNeon, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(activeTrack.title, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(activeTrack.artist, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                IconButton(onClick = { musicVm.togglePlayPause() }, modifier = Modifier.size(34.dp)) {
-                                    Icon(if (musicPlayback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = TealNeon)
+                                IconButton(onClick = { musicVm.togglePlayPause() }, modifier = Modifier.size(32.dp)) {
+                                    Icon(if (musicPlayback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = TealNeon, modifier = Modifier.size(20.dp))
                                 }
-                                IconButton(onClick = { musicVm.nextTrack() }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Rounded.SkipNext, null, tint = TealNeon)
+                                IconButton(onClick = { musicVm.nextTrack() }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Rounded.SkipNext, "Next", tint = TealNeon, modifier = Modifier.size(20.dp))
+                                }
+                                IconButton(onClick = { musicVm.dismissMiniPlayer() }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Rounded.Close, "Close Mini Player", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
                                 }
                             }
                         }
@@ -368,24 +374,50 @@ fun ZamanSazRoot(
                 3 -> FocusScreen(vm)
                 4 -> CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Column(Modifier.fillMaxSize()) {
-                        Row(
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                                .height(32.dp)
                         ) {
-                            FilterChip(
-                                selected = mediaSubTab == 0,
-                                onClick = { mediaSubTab = 0 },
-                                label = { Text("🎧 Music (Sonic Ultra)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilterChip(
-                                selected = mediaSubTab == 1,
-                                onClick = { mediaSubTab = 1 },
-                                label = { Text("🎬 Video (Cinema Pro)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                                modifier = Modifier.weight(1f)
-                            )
+                            Row(Modifier.fillMaxSize().padding(2.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (mediaSubTab == 0) TealDeep.copy(alpha = 0.65f) else androidx.compose.ui.graphics.Color.Transparent)
+                                        .clickable { mediaSubTab = 0 },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "🎧 Music",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (mediaSubTab == 0) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (mediaSubTab == 0) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (mediaSubTab == 1) TealDeep.copy(alpha = 0.65f) else androidx.compose.ui.graphics.Color.Transparent)
+                                        .clickable { mediaSubTab = 1 },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "🎬 Video",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (mediaSubTab == 1) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (mediaSubTab == 1) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                         Box(Modifier.weight(1f)) {
                             if (mediaSubTab == 0) {

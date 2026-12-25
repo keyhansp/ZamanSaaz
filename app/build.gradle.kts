@@ -13,8 +13,8 @@ android {
         applicationId = "ir.zamansaz.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "18.0.0-POTPLAYER"
+        versionCode = 22
+        versionName = "20.0.0-FLOW"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }

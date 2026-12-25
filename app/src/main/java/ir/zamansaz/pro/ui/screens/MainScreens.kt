@@ -33,6 +33,7 @@ import ir.zamansaz.pro.data.model.parseSubtasks
 import ir.zamansaz.pro.service.DigitalWellbeingTracker
 import ir.zamansaz.pro.service.DndFocusController
 import ir.zamansaz.pro.service.FocusSoundMode
+import ir.zamansaz.pro.ui.components.WheelTimePickerDialog
 import ir.zamansaz.pro.ui.theme.*
 import ir.zamansaz.pro.util.JalaliDate
 import ir.zamansaz.pro.util.SecularIranCalendar
@@ -436,6 +437,17 @@ private fun EditTaskDialog(task: TaskEntity, onDismiss: () -> Unit, onSave: (Tas
     var quadrant by remember { mutableStateOf(task.quadrant) }
     var ifThen by remember { mutableStateOf(task.ifThen) }
     var bundle by remember { mutableStateOf(task.temptationBundle) }
+    var showWheelTimePicker by remember { mutableStateOf(false) }
+
+    if (showWheelTimePicker) {
+        WheelTimePickerDialog(
+            initialTime = start,
+            title = "تنظیم ساعت کار",
+            onDismiss = { showWheelTimePicker = false },
+            onClear = { start = ""; showWheelTimePicker = false },
+            onConfirm = { picked -> start = picked; showWheelTimePicker = false }
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -444,7 +456,21 @@ private fun EditTaskDialog(task: TaskEntity, onDismiss: () -> Unit, onSave: (Tas
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان کار") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = start, onValueChange = { start = it }, label = { Text("ساعت (HH:mm)") }, modifier = Modifier.weight(1f), singleLine = true)
+                    OutlinedButton(
+                        onClick = { showWheelTimePicker = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(56.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Schedule, null, tint = TealNeon, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (start.isBlank()) "انتخاب ساعت" else JalaliDate.toPersianDigits(start),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (start.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else TealNeon
+                        )
+                    }
                     OutlinedTextField(value = estMin, onValueChange = { estMin = it.filter { ch -> ch.isDigit() } }, label = { Text("مدت (دقیقه)") }, modifier = Modifier.weight(1f), singleLine = true)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

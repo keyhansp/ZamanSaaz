@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -112,7 +113,16 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
         onDispose { view.keepScreenOn = false }
     }
 
-    var subTab by remember { mutableIntStateOf(0) } // 0=Player, 1=EQ/DSP, 2=Library, 3=Lyrics/Queue
+    var subTab by remember { mutableIntStateOf(0) }
+
+    // Hardware Back button in Music section: exit Car Mode or jump straight back to Library (Songs)
+    BackHandler(enabled = showCarMode || subTab != 2) {
+        if (showCarMode) {
+            showCarMode = false
+        } else if (subTab != 2) {
+            subTab = 2
+        }
+    } // 0=Player, 1=EQ/DSP, 2=Library, 3=Lyrics/Queue
     var showSleepDialog by remember { mutableStateOf(false) }
     var showTagInfoDialog by remember { mutableStateOf(false) }
     var showBookmarkDialog by remember { mutableStateOf(false) }
@@ -238,22 +248,23 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
 
     Column(Modifier.fillMaxSize()) {
         LazyRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             items(
                 listOf(
                     0 to "🎧 Player",
-                    4 to "🔀 Random Play",
-                    1 to "🎛️ EQ & DSP",
+                    4 to "🔀 Random",
+                    1 to "🎛️ EQ",
                     2 to "📚 Library (${visibleLibrary.size})",
-                    3 to "🎶 Queues & Lyrics"
+                    3 to "🎶 Queue"
                 )
             ) { (idx, title) ->
                 FilterChip(
                     selected = subTab == idx,
                     onClick = { subTab = idx },
-                    label = { Text(title, fontSize = 12.sp, fontWeight = if (subTab == idx) FontWeight.Bold else FontWeight.Normal) }
+                    modifier = Modifier.height(30.dp),
+                    label = { Text(title, fontSize = 11.sp, maxLines = 1, fontWeight = if (subTab == idx) FontWeight.Bold else FontWeight.Normal) }
                 )
             }
         }
@@ -1175,7 +1186,10 @@ private fun MusicLibraryTab(
     onImportM3u: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
-    var category by remember { mutableIntStateOf(0) } // 0=Songs, 1=Folders, 2=Albums, 3=Artists, 4=Playlists, 5=MostPlayed, 6=Recent, 7=Favs
+    var showSearch by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var category by remember { mutableIntStateOf(0) } // 0=Songs, 1=Folders, 2=Albums, 3=Artists, 4=Playlists, 5=MostPlayed, 6=Recent, 7=Favs, 8=Newest, 9=NeverPlayed
     var selectedGroup by remember { mutableStateOf<String?>(null) }
     var currentFolderPrefix by remember { mutableStateOf("") }
     var multiSelectMode by remember { mutableStateOf(false) }
@@ -1190,342 +1204,569 @@ private fun MusicLibraryTab(
         musicVm.sortedTracks(filtered)
     }
 
+    val tracksToShow = remember(baseList, library, category, selectedGroup, playlists, playCounts, recentlyPlayed, favorites) {
+        when {
+            selectedGroup != null && category == 1 -> baseList.filter { it.folderName == selectedGroup }
+            selectedGroup != null && category == 2 -> baseList.filter { it.album == selectedGroup }
+            selectedGroup != null && category == 3 -> baseList.filter { it.artist == selectedGroup }
+            selectedGroup != null && category == 4 -> {
+                val uris = playlists[selectedGroup].orEmpty().toSet()
+                baseList.filter { uris.contains(it.uri.toString()) }
+            }
+            category == 5 -> library.filter { (playCounts[it.uri.toString()] ?: 0) > 0 }.sortedByDescending { playCounts[it.uri.toString()] ?: 0 }
+            category == 6 -> recentlyPlayed.mapNotNull { u -> library.find { it.uri.toString() == u } }
+            category == 7 -> baseList.filter { favorites.contains(it.uri.toString()) }
+            category == 8 -> library.sortedByDescending { it.dateAddedSec }.take(40)
+            category == 9 -> library.filter { (playCounts[it.uri.toString()] ?: 0) == 0 }
+            else -> baseList
+        }
+    }
+
+    val categoryLabels = remember {
+        listOf(
+            0 to "Songs",
+            1 to "Folders",
+            2 to "Albums",
+            3 to "Artists",
+            4 to "Playlists",
+            5 to "Most Played",
+            6 to "Recent",
+            7 to "Favorites",
+            8 to "Newest",
+            9 to "Unplayed"
+        )
+    }
+    val currentTitle = selectedGroup ?: (categoryLabels.find { it.first == category }?.second ?: "Songs")
+    val showAzRail = category == 0 && selectedGroup == null && baseList.size >= 8
+
     val listState = rememberLazyListState()
     val listScope = rememberCoroutineScope()
     val azLetters = remember { listOf("#") + ('A'..'Z').map { it.toString() } }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize().padding(start = 16.dp, end = if (category == 0 && selectedGroup == null && baseList.size >= 8) 30.dp else 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
-    ) {
-        if (!hasAudioPerm) {
-            item {
-                Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Grant audio permission once to auto-load and sync your music library.", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        Spacer(Modifier.width(8.dp))
-                        Button(onClick = onRequestPermissionOrScan) { Text("Grant", fontSize = 12.sp) }
-                    }
-                }
-            }
-        }
-
-        item {
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                label = { Text("Search songs, artists, albums, folders...") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(18.dp)
-            )
-        }
-
-        // Action Bar: Direct Pick + Multi-Select + Refresh
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                FilledTonalButton(onClick = onPickDirectFiles, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                    Text("+ Open File", fontSize = 11.sp)
-                }
-                FilterChip(
-                    selected = multiSelectMode,
-                    onClick = { multiSelectMode = !multiSelectMode; if (!multiSelectMode) selectedUris = emptySet() },
-                    label = { Text("☑️ Select", fontSize = 11.sp) }
-                )
-                AssistChip(
-                    onClick = onOpenFilterDialog,
-                    label = { Text("🛡️ Filters", fontSize = 11.sp) }
-                )
-                IconButton(onClick = onRequestPermissionOrScan, enabled = !isScanning) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Library", tint = TealNeon)
-                }
-            }
-        }
-
-        // Batch Action Bar when Multi-Select is active
-        if (multiSelectMode && selectedUris.isNotEmpty()) {
-            item {
-                val chosen = library.filter { selectedUris.contains(it.uri.toString()) }
-                Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = TealDeep.copy(alpha = 0.25f))) {
-                    Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${chosen.size} selected", fontWeight = FontWeight.Bold, color = TealNeon, fontSize = 12.sp)
-                        Spacer(Modifier.weight(1f))
-                        FilledTonalButton(onClick = { musicVm.addToQueueEnd(chosen); multiSelectMode = false; selectedUris = emptySet() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                            Text("+ Queue", fontSize = 11.sp)
-                        }
-                        Button(onClick = { onAddTracksToPlaylist(chosen); multiSelectMode = false; selectedUris = emptySet() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                            Text("+ Playlist", fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Full 8-Mode Sort Selector + Asc/Desc Toggle
-        item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                item {
-                    FilledTonalButton(
-                        onClick = { musicVm.toggleSortDirection() },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(if (sortAsc) "↑ Asc" else "↓ Desc", fontSize = 11.sp, color = TealNeon, fontWeight = FontWeight.Bold)
-                    }
-                }
-                items(MusicSortOrder.entries) { order ->
-                    FilterChip(
-                        selected = sortOrder == order,
-                        onClick = { musicVm.setSortOrder(order) },
-                        label = { Text(order.label, fontSize = 11.sp) }
-                    )
-                }
-            }
-        }
-
-        // 8 Library & Smart Categories
-        item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(
-                    listOf(
-                        0 to "🎵 Songs",
-                        1 to "📁 Folders",
-                        2 to "💿 Albums",
-                        3 to "🎤 Artists",
-                        4 to "📂 Playlists",
-                        5 to "🔥 Most Played",
-                        6 to "🕒 Recent",
-                        7 to "❤️ Favorites",
-                        8 to "🆕 Newest",
-                        9 to "✨ Never Played"
-                    )
-                ) { (idx, lbl) ->
-                    FilterChip(selected = category == idx, onClick = { category = idx; selectedGroup = null }, label = { Text(lbl, fontSize = 11.sp) })
-                }
-            }
-        }
-
-        if (selectedGroup != null) {
-            item {
-                FilledTonalButton(onClick = { selectedGroup = null }) { Text("← Back from $selectedGroup", fontSize = 12.sp) }
-            }
-        }
-
+    // Inside Library: Back steps out of Search -> Group -> Parent Folder -> All Songs
+    BackHandler(enabled = showSearch || selectedGroup != null || currentFolderPrefix.isNotEmpty() || category != 0) {
         when {
-            category == 0 || category == 5 || category == 6 || category == 7 || category == 8 || category == 9 || selectedGroup != null -> {
-                val tracksToShow = when {
-                    selectedGroup != null && category == 1 -> baseList.filter { it.folderName == selectedGroup }
-                    selectedGroup != null && category == 2 -> baseList.filter { it.album == selectedGroup }
-                    selectedGroup != null && category == 3 -> baseList.filter { it.artist == selectedGroup }
-                    selectedGroup != null && category == 4 -> {
-                        val uris = playlists[selectedGroup].orEmpty().toSet()
-                        baseList.filter { uris.contains(it.uri.toString()) }
-                    }
-                    category == 5 -> library.filter { (playCounts[it.uri.toString()] ?: 0) > 0 }.sortedByDescending { playCounts[it.uri.toString()] ?: 0 }
-                    category == 6 -> recentlyPlayed.mapNotNull { u -> library.find { it.uri.toString() == u } }
-                    category == 7 -> baseList.filter { favorites.contains(it.uri.toString()) }
-                    category == 8 -> library.sortedByDescending { it.dateAddedSec }.take(40)
-                    category == 9 -> library.filter { (playCounts[it.uri.toString()] ?: 0) == 0 }
-                    else -> baseList
-                }
-                if (tracksToShow.isEmpty()) {
-                    item { Text("No tracks in this section.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                } else {
-                    items(tracksToShow, key = { "${category}_${it.uri}" }) { t ->
-                        val active = t.uri.toString() == currentTrackUri
-                        val isChecked = selectedUris.contains(t.uri.toString())
-                        Card(
-                            onClick = {
-                                if (multiSelectMode) {
-                                    val k = t.uri.toString()
-                                    selectedUris = if (selectedUris.contains(k)) selectedUris - k else selectedUris + k
-                                } else {
-                                    onPlayTrack(t, tracksToShow)
-                                }
-                            },
-                            shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = if (active) TealDeep.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface)
-                        ) {
-                            Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (multiSelectMode) {
-                                    Checkbox(checked = isChecked, onCheckedChange = {
-                                        val k = t.uri.toString()
-                                        selectedUris = if (selectedUris.contains(k)) selectedUris - k else selectedUris + k
-                                    })
-                                } else {
-                                    TrackCoverThumbnail(uri = t.uri, isActive = active)
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(t.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (active) TealNeon else MaterialTheme.colorScheme.onSurface)
-                                    val plays = playCounts[t.uri.toString()] ?: 0
-                                    val playTag = if (plays > 0) " • $plays plays" else ""
-                                    Text("${t.artist} • ${formatDurationMs(t.durationMs)}$playTag", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                }
-                                IconButton(onClick = { musicVm.playNextInQueue(t) }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Rounded.QueuePlayNext, "Play Next", Modifier.size(18.dp), tint = AmberWarm)
-                                }
-                                IconButton(onClick = { musicVm.toggleFavorite(t) }, modifier = Modifier.size(30.dp)) {
-                                    Icon(
-                                        if (favorites.contains(t.uri.toString())) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        null, Modifier.size(17.dp),
-                                        tint = if (favorites.contains(t.uri.toString())) RoseAlert else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                IconButton(onClick = { onAddTracksToPlaylist(listOf(t)) }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Rounded.PlaylistAdd, null, Modifier.size(18.dp), tint = TealNeon)
-                                }
-                            }
-                        }
-                    }
-                }
+            showSearch -> { showSearch = false; search = "" }
+            selectedGroup != null -> selectedGroup = null
+            currentFolderPrefix.isNotEmpty() -> {
+                currentFolderPrefix = if (currentFolderPrefix.contains('/')) currentFolderPrefix.substringBeforeLast('/') else ""
             }
-            category == 1 -> {
-                val normPrefix = currentFolderPrefix.trim('/')
-                val matchingTracks = if (normPrefix.isEmpty()) baseList else baseList.filter { tr ->
-                    val p = tr.folderPath.trim('/').ifBlank { tr.folderName }
-                    p == normPrefix || p.startsWith("$normPrefix/")
-                }
-                val directTracks = matchingTracks.filter { tr ->
-                    val p = tr.folderPath.trim('/').ifBlank { tr.folderName }
-                    p == normPrefix
-                }
-                val childFolders = matchingTracks.mapNotNull { tr ->
-                    val p = tr.folderPath.trim('/').ifBlank { tr.folderName }
-                    if (normPrefix.isEmpty()) {
-                        p.substringBefore('/').takeIf { it.isNotBlank() }?.let { seg -> seg to tr }
-                    } else if (p.startsWith("$normPrefix/")) {
-                        val rem = p.removePrefix("$normPrefix/")
-                        rem.substringBefore('/').takeIf { it.isNotBlank() }?.let { seg -> "$normPrefix/$seg" to tr }
-                    } else null
-                }.groupBy({ it.first }, { it.second }).entries.sortedBy { it.key.lowercase() }
-
-                if (normPrefix.isNotEmpty()) {
-                    item {
-                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("📂 /$normPrefix", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TealNeon, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${matchingTracks.size} tracks in subtree", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            currentFolderPrefix = if (normPrefix.contains('/')) normPrefix.substringBeforeLast('/') else ""
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                    ) { Text("⬆️ Up", fontSize = 11.sp) }
-                                    Button(
-                                        onClick = { musicVm.playShuffledMix(matchingTracks, normPrefix.substringAfterLast('/')) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                    ) { Text("🔀 Shuffle", fontSize = 11.sp) }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                items(childFolders, key = { "dir_${it.key}" }) { (fullPath, list) ->
-                    val label = fullPath.substringAfterLast('/')
-                    GroupRowCard("📁 $label", "${list.size} tracks • /$fullPath") { currentFolderPrefix = fullPath }
-                }
-
-                if (directTracks.isNotEmpty()) {
-                    items(directTracks, key = { "ftrack_${it.uri}" }) { t ->
-                        val active = t.uri.toString() == currentTrackUri
-                        Card(
-                            onClick = { onPlayTrack(t, directTracks) },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = if (active) TealDeep.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface)
-                        ) {
-                            Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                TrackCoverThumbnail(uri = t.uri, isActive = active)
-                                Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(t.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (active) TealNeon else MaterialTheme.colorScheme.onSurface)
-                                    Text("${t.artist} • ${formatDurationMs(t.durationMs)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                }
-                                IconButton(onClick = { musicVm.playNextInQueue(t) }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Rounded.QueuePlayNext, "Play Next", Modifier.size(18.dp), tint = AmberWarm)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            category == 2 -> {
-                val albums = baseList.groupBy { it.album }.entries.sortedBy { it.key }
-                items(albums, key = { it.key }) { (album, list) ->
-                    GroupRowCard("💿 $album", "${list.size} tracks") { selectedGroup = album }
-                }
-            }
-            category == 3 -> {
-                val artists = baseList.groupBy { it.artist }.entries.sortedBy { it.key }
-                items(artists, key = { it.key }) { (artist, list) ->
-                    GroupRowCard("🎤 $artist", "${list.size} tracks") { selectedGroup = artist }
-                }
-            }
-            category == 4 -> {
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = onCreatePlaylist, modifier = Modifier.weight(1f)) { Text("+ New Playlist", fontSize = 11.sp) }
-                        FilledTonalButton(onClick = onImportM3u, modifier = Modifier.weight(1f)) { Text("📥 Import .m3u", fontSize = 11.sp) }
-                    }
-                }
-                items(playlists.entries.toList(), key = { it.key }) { (name, uris) ->
-                    Card(onClick = { selectedGroup = name }, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("📂 $name", fontWeight = FontWeight.Bold)
-                                Text("${uris.size} tracks", style = MaterialTheme.typography.labelSmall, color = TealNeon)
-                            }
-                            IconButton(onClick = { onExportM3u(name) }) { Icon(Icons.Rounded.IosShare, "Export M3U", tint = TealNeon) }
-                            IconButton(onClick = { musicVm.deletePlaylist(name) }) { Icon(Icons.Rounded.DeleteOutline, null, tint = RoseAlert) }
-                        }
-                    }
-                }
-            }
+            category != 0 -> category = 0
         }
     }
 
-        if (category == 0 && selectedGroup == null && baseList.size >= 8) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 3.dp, top = 72.dp, bottom = 96.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))
-                    .padding(vertical = 4.dp, horizontal = 3.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceEvenly
-            ) {
-                azLetters.forEach { letter ->
+    Column(modifier = Modifier.fillMaxSize()) {
+        // ─── Slim 1-Line Musicolet-Style Header Bar ───
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selectedGroup != null) {
+                IconButton(onClick = { selectedGroup = null }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.ArrowBack, "Back", Modifier.size(18.dp), tint = TealNeon)
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = letter,
-                        fontSize = 9.sp,
+                        currentTitle,
                         fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
                         color = TealNeon,
-                        modifier = Modifier
-                            .clickable {
-                                val targetIdx = if (letter == "#") {
-                                    0
-                                } else {
-                                    baseList.indexOfFirst { it.title.trimStart().uppercase().startsWith(letter) }
-                                }
-                                if (targetIdx >= 0) {
-                                    val headerOffset = (if (!hasAudioPerm) 1 else 0) + 4
-                                    listScope.launch { listState.animateScrollToItem(headerOffset + targetIdx) }
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "[${tracksToShow.size}]",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+            IconButton(
+                onClick = {
+                    showSearch = !showSearch
+                    if (!showSearch) search = ""
+                },
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    if (showSearch) Icons.Rounded.SearchOff else Icons.Rounded.Search,
+                    "Search",
+                    Modifier.size(19.dp),
+                    tint = if (showSearch || search.isNotEmpty()) TealNeon else MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Box {
+                IconButton(onClick = { showSortMenu = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Sort, "Sort", Modifier.size(19.dp))
+                }
+                DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (sortAsc) "Order: Ascending (↑)" else "Order: Descending (↓)", fontWeight = FontWeight.Bold, color = TealNeon) },
+                        onClick = { musicVm.toggleSortDirection(); showSortMenu = false }
+                    )
+                    HorizontalDivider()
+                    MusicSortOrder.entries.forEach { ord ->
+                        DropdownMenuItem(
+                            text = { Text(ord.label) },
+                            onClick = { musicVm.setSortOrder(ord); showSortMenu = false },
+                            leadingIcon = { if (ord == sortOrder) Icon(Icons.Rounded.Check, null, tint = TealNeon, modifier = Modifier.size(16.dp)) }
+                        )
+                    }
+                }
+            }
+            IconButton(
+                onClick = {
+                    multiSelectMode = !multiSelectMode
+                    if (!multiSelectMode) selectedUris = emptySet()
+                },
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Checklist,
+                    "Multi-Select",
+                    Modifier.size(19.dp),
+                    tint = if (multiSelectMode) TealNeon else MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Box {
+                IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.MoreVert, "More", Modifier.size(19.dp))
+                }
+                DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Open Audio File") },
+                        leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, Modifier.size(18.dp)) },
+                        onClick = { showMoreMenu = false; onPickDirectFiles() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Folder & Duration Filters") },
+                        leadingIcon = { Icon(Icons.Rounded.FilterList, null, Modifier.size(18.dp)) },
+                        onClick = { showMoreMenu = false; onOpenFilterDialog() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Refresh Library") },
+                        leadingIcon = { Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp)) },
+                        onClick = { showMoreMenu = false; onRequestPermissionOrScan() }
+                    )
+                }
+            }
+        }
+
+        // ─── Collapsible Search Field ───
+        if (showSearch) {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(18.dp)) },
+                trailingIcon = {
+                    if (search.isNotEmpty()) {
+                        IconButton(onClick = { search = "" }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.Close, "Clear", Modifier.size(16.dp))
+                        }
+                    }
+                },
+                placeholder = { Text("Search songs, artists, albums...", fontSize = 12.sp) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp)
+            )
+        }
+
+        // ─── Compact 1-Line Category Strip ───
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            items(categoryLabels) { (idx, lbl) ->
+                FilterChip(
+                    selected = category == idx && selectedGroup == null,
+                    onClick = { category = idx; selectedGroup = null },
+                    modifier = Modifier.height(28.dp),
+                    label = { Text(lbl, fontSize = 10.sp, maxLines = 1) }
+                )
+            }
+        }
+
+        if (isScanning) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp), color = TealNeon)
+        }
+
+        if (multiSelectMode && selectedUris.isNotEmpty()) {
+            val chosen = library.filter { selectedUris.contains(it.uri.toString()) }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(TealDeep.copy(alpha = 0.28f))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("${chosen.size} selected", fontWeight = FontWeight.Bold, color = TealNeon, fontSize = 12.sp)
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = { musicVm.addToQueueEnd(chosen); multiSelectMode = false; selectedUris = emptySet() },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) { Text("+ Queue", fontSize = 11.sp) }
+                Button(
+                    onClick = { onAddTracksToPlaylist(chosen); multiSelectMode = false; selectedUris = emptySet() },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(30.dp)
+                ) { Text("+ Playlist", fontSize = 11.sp) }
+            }
+        }
+
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+        // ─── Edge-to-Edge Dense Song List + Full Non-Clipping #..Z Rail ───
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
+                contentPadding = PaddingValues(top = 0.dp, bottom = 76.dp)
+            ) {
+                if (!hasAudioPerm) {
+                    item(key = "audio_perm_banner") {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Grant audio permission to load your music library.", modifier = Modifier.weight(1f), fontSize = 12.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Button(onClick = onRequestPermissionOrScan, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                                Text("Grant", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                when {
+                    category == 0 || category == 5 || category == 6 || category == 7 || category == 8 || category == 9 || selectedGroup != null -> {
+                        if (tracksToShow.isEmpty()) {
+                            item(key = "empty_tracks") {
+                                Box(Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
+                                    Text("No tracks in this section.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            .padding(horizontal = 3.dp, vertical = 0.5.dp)
-                    )
+                        } else {
+                            itemsIndexed(tracksToShow, key = { _, it -> "${category}_${it.uri}" }) { idx, t ->
+                                val active = t.uri.toString() == currentTrackUri
+                                val isChecked = selectedUris.contains(t.uri.toString())
+                                val isFav = favorites.contains(t.uri.toString())
+                                var rowMenuOpen by remember { mutableStateOf(false) }
+
+                                Column(Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(if (active) TealDeep.copy(alpha = 0.24f) else Color.Transparent)
+                                            .clickable {
+                                                if (multiSelectMode) {
+                                                    val k = t.uri.toString()
+                                                    selectedUris = if (selectedUris.contains(k)) selectedUris - k else selectedUris + k
+                                                } else {
+                                                    onPlayTrack(t, tracksToShow)
+                                                }
+                                            }
+                                            .padding(start = 10.dp, end = if (showAzRail) 20.dp else 4.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (multiSelectMode) {
+                                            Checkbox(
+                                                checked = isChecked,
+                                                onCheckedChange = {
+                                                    val k = t.uri.toString()
+                                                    selectedUris = if (selectedUris.contains(k)) selectedUris - k else selectedUris + k
+                                                },
+                                                modifier = Modifier.size(38.dp)
+                                            )
+                                        } else {
+                                            TrackCoverThumbnail(uri = t.uri, isActive = active, sizeDp = 44)
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                t.title,
+                                                fontSize = 14.sp,
+                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = if (active) TealNeon else MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(Modifier.height(1.dp))
+                                            val subLine = remember(t.artist, t.album) {
+                                                if (t.album.isNotBlank() && !t.album.equals("Unknown Album", ignoreCase = true) && t.album != t.artist) {
+                                                    "${t.artist}  •  ${t.album}"
+                                                } else {
+                                                    t.artist
+                                                }
+                                            }
+                                            Text(
+                                                subLine,
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Box(
+                                                Modifier
+                                                    .background(
+                                                        if (active) TealNeon.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                                        RoundedCornerShape(4.dp)
+                                                    )
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    "${idx + 1}",
+                                                    fontSize = 9.sp,
+                                                    color = if (active) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                formatDurationMs(t.durationMs),
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Box {
+                                            IconButton(onClick = { rowMenuOpen = true }, modifier = Modifier.size(30.dp)) {
+                                                Icon(
+                                                    Icons.Rounded.MoreVert,
+                                                    "Track Actions",
+                                                    Modifier.size(17.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            DropdownMenu(expanded = rowMenuOpen, onDismissRequest = { rowMenuOpen = false }) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Play Next") },
+                                                    leadingIcon = { Icon(Icons.Rounded.QueuePlayNext, null, Modifier.size(18.dp), tint = AmberWarm) },
+                                                    onClick = { rowMenuOpen = false; musicVm.playNextInQueue(t) }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(if (isFav) "Remove Favorite" else "Add to Favorites") },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                                            null, Modifier.size(18.dp),
+                                                            tint = if (isFav) RoseAlert else MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    },
+                                                    onClick = { rowMenuOpen = false; musicVm.toggleFavorite(t) }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Add to Playlist") },
+                                                    leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, Modifier.size(18.dp), tint = TealNeon) },
+                                                    onClick = { rowMenuOpen = false; onAddTracksToPlaylist(listOf(t)) }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Add to Queue End") },
+                                                    leadingIcon = { Icon(Icons.Rounded.AddToQueue, null, Modifier.size(18.dp)) },
+                                                    onClick = { rowMenuOpen = false; musicVm.addToQueueEnd(listOf(t)) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.26f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    category == 1 -> {
+                        val normPrefix = currentFolderPrefix.trim('/')
+                        val matchingTracks = if (normPrefix.isEmpty()) baseList else baseList.filter { tr ->
+                            val p = tr.folderPath.trim('/').ifBlank { tr.folderName }
+                            p == normPrefix || p.startsWith("$normPrefix/")
+                        }
+                        val directTracks = matchingTracks.filter { tr ->
+                            val p = tr.folderPath.trim('/').ifBlank { tr.folderName }
+                            p == normPrefix
+                        }
+                        val childFolders = matchingTracks.mapNotNull { tr ->
+                            val p = tr.folderPath.trim('/').ifBlank { tr.folderName }
+                            if (normPrefix.isEmpty()) {
+                                p.substringBefore('/').takeIf { it.isNotBlank() }?.let { seg -> seg to tr }
+                            } else if (p.startsWith("$normPrefix/")) {
+                                val rem = p.removePrefix("$normPrefix/")
+                                rem.substringBefore('/').takeIf { it.isNotBlank() }?.let { seg -> "$normPrefix/$seg" to tr }
+                            } else null
+                        }.groupBy({ it.first }, { it.second }).entries.sortedBy { it.key.lowercase() }
+
+                        if (normPrefix.isNotEmpty()) {
+                            item(key = "folder_nav") {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("/$normPrefix", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TealNeon, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${matchingTracks.size} tracks", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                currentFolderPrefix = if (normPrefix.contains('/')) normPrefix.substringBeforeLast('/') else ""
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) { Text("⬆️ Up", fontSize = 11.sp) }
+                                        Button(
+                                            onClick = { musicVm.playShuffledMix(matchingTracks, normPrefix.substringAfterLast('/')) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(30.dp)
+                                        ) { Text("🔀 Shuffle", fontSize = 11.sp) }
+                                    }
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                            }
+                        }
+
+                        items(childFolders, key = { "dir_${it.key}" }) { (fullPath, list) ->
+                            val label = fullPath.substringAfterLast('/')
+                            GroupRowCard("📁 $label", "${list.size} tracks • /$fullPath") { currentFolderPrefix = fullPath }
+                        }
+
+                        if (directTracks.isNotEmpty()) {
+                            itemsIndexed(directTracks, key = { _, it -> "ftrack_${it.uri}" }) { idx, t ->
+                                val active = t.uri.toString() == currentTrackUri
+                                Column(Modifier.fillMaxWidth()) {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .background(if (active) TealDeep.copy(alpha = 0.24f) else Color.Transparent)
+                                            .clickable { onPlayTrack(t, directTracks) }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TrackCoverThumbnail(uri = t.uri, isActive = active, sizeDp = 44)
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(t.title, fontSize = 14.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (active) TealNeon else MaterialTheme.colorScheme.onSurface)
+                                            Text("${t.artist} • ${formatDurationMs(t.durationMs)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        IconButton(onClick = { musicVm.playNextInQueue(t) }, modifier = Modifier.size(30.dp)) {
+                                            Icon(Icons.Rounded.QueuePlayNext, "Play Next", Modifier.size(18.dp), tint = AmberWarm)
+                                        }
+                                    }
+                                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.26f))
+                                }
+                            }
+                        }
+                    }
+                    category == 2 -> {
+                        val albums = baseList.groupBy { it.album }.entries.sortedBy { it.key }
+                        items(albums, key = { it.key }) { (album, list) ->
+                            GroupRowCard("💿 $album", "${list.size} tracks") { selectedGroup = album }
+                        }
+                    }
+                    category == 3 -> {
+                        val artists = baseList.groupBy { it.artist }.entries.sortedBy { it.key }
+                        items(artists, key = { it.key }) { (artist, list) ->
+                            GroupRowCard("🎤 $artist", "${list.size} tracks") { selectedGroup = artist }
+                        }
+                    }
+                    category == 4 -> {
+                        item(key = "playlist_actions") {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                OutlinedButton(onClick = onCreatePlaylist, modifier = Modifier.weight(1f).height(34.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text("+ New Playlist", fontSize = 11.sp)
+                                }
+                                FilledTonalButton(onClick = onImportM3u, modifier = Modifier.weight(1f).height(34.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text("📥 Import .m3u", fontSize = 11.sp)
+                                }
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                        }
+                        items(playlists.entries.toList(), key = { it.key }) { (name, uris) ->
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { selectedGroup = name }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("📂 $name", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text("${uris.size} tracks", fontSize = 11.sp, color = TealNeon)
+                                    }
+                                    IconButton(onClick = { onExportM3u(name) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Rounded.IosShare, "Export M3U", Modifier.size(18.dp), tint = TealNeon)
+                                    }
+                                    IconButton(onClick = { musicVm.deletePlaylist(name) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Rounded.DeleteOutline, "Delete", Modifier.size(18.dp), tint = RoseAlert)
+                                    }
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.26f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ─── Full Non-Clipping #..Z Fast Scroller (All 27 Letters Always Fit) ───
+            if (showAzRail) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .padding(end = 1.dp, top = 2.dp, bottom = 72.dp)
+                        .width(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    azLetters.forEach { letter ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clickable {
+                                    val targetIdx = if (letter == "#") {
+                                        0
+                                    } else {
+                                        baseList.indexOfFirst { it.title.trimStart().uppercase().startsWith(letter) }
+                                    }
+                                    if (targetIdx >= 0) {
+                                        val headerOffset = if (!hasAudioPerm) 1 else 0
+                                        listScope.launch { listState.animateScrollToItem(headerOffset + targetIdx) }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = letter,
+                                fontSize = 8.sp,
+                                lineHeight = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TealNeon
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1534,14 +1775,22 @@ private fun MusicLibraryTab(
 
 @Composable
 private fun GroupRowCard(title: String, subtitle: String, onClick: () -> Unit) {
-    Card(onClick = onClick, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Column(Modifier.weight(1f)) {
-                Text(title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Icon(Icons.Rounded.ChevronRight, null, tint = TealNeon)
+            Icon(Icons.Rounded.ChevronRight, null, tint = TealNeon, modifier = Modifier.size(18.dp))
         }
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.26f))
     }
 }
 

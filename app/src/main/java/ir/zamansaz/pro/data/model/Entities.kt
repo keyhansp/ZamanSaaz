@@ -105,6 +105,7 @@ data class TaskEntity(
     val tags: String = "",                  // #بیرون #تلفنی #۵دقیقه‌ای
     val reminderLeadMinutes: Int = 0,       // 0=سر وقت، 15=۱۵ دقیقه قبل، 60=۱ ساعت قبل
     val sortOrder: Int = 0,                 // Manual reorder position
+    val workStartedAtMs: Long = 0L,         // Active optional task stopwatch start timestamp
     val createdAt: Long = System.currentTimeMillis()
 )
 

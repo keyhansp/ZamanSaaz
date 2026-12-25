@@ -427,10 +427,92 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun startTaskWorkTimer(task: TaskEntity) = viewModelScope.launch {
+        if (task.workStartedAtMs > 0L) return@launch
+        dao.upsertTask(task.copy(workStartedAtMs = System.currentTimeMillis(), inProgress = true, completed = false))
+        _statusMessage.value = "▶️ شروع زمان‌سنج برای «${task.title}»"
+    }
+
+    fun finishTaskWorkTimer(task: TaskEntity) = viewModelScope.launch {
+        val elapsedMin = if (task.workStartedAtMs > 0L) {
+            ((System.currentTimeMillis() - task.workStartedAtMs) / 60_000L).toInt().coerceAtLeast(1)
+        } else 0
+        val newActual = task.actualMinutes + elapsedMin
+        _undoTask.value = task
+        val updated = task.copy(
+            completed = true,
+            inProgress = false,
+            workStartedAtMs = 0L,
+            actualMinutes = newActual
+        )
+        dao.upsertTask(updated)
+        ReminderScheduler.cancelReminder(getApplication(), task.id)
+        refreshWidget()
+        _statusMessage.value = "✅ پایان کار • ${JalaliDate.toPersianDigits(elapsedMin)} دقیقه ثبت شد (کل: ${JalaliDate.toPersianDigits(newActual)} دقیقه)"
+        if (task.recurrenceRule != RecurrenceType.NONE.code) {
+            scheduleNextRecurrenceIfNeeded(updated)
+        }
+    }
+
+    private suspend fun scheduleNextRecurrenceIfNeeded(task: TaskEntity) {
+        val baseDay = if (task.scheduledDateJalali.isNotBlank()) {
+            JalaliDate.parseKey(task.scheduledDateJalali)
+        } else JalaliDate.today()
+
+        val spacedIntervals = intArrayOf(1, 3, 7, 14, 30)
+        val (offsetDays, nextStage) = when (task.recurrenceRule) {
+            RecurrenceType.DAILY.code -> 1 to 0
+            RecurrenceType.WEEKDAYS.code -> {
+                val dow = JalaliDate.dayOfWeekIndex(baseDay)
+                val jump = when (dow) {
+                    4 -> 3
+                    5 -> 2
+                    else -> 1
+                }
+                jump to 0
+            }
+            RecurrenceType.WEEKLY.code -> 7 to 0
+            RecurrenceType.MONTHLY.code -> JalaliDate.daysInMonth(baseDay.year, baseDay.month) to 0
+            RecurrenceType.AFTER_3_DAYS.code -> 3 to 0
+            RecurrenceType.AFTER_7_DAYS.code -> 7 to 0
+            RecurrenceType.SPACED.code -> {
+                val idx = task.srStage.coerceIn(0, spacedIntervals.lastIndex)
+                spacedIntervals[idx] to (idx + 1).coerceAtMost(spacedIntervals.lastIndex)
+            }
+            else -> 0 to 0
+        }
+        if (offsetDays > 0) {
+            val nextDay = JalaliDate.addDays(baseDay, offsetDays)
+            dao.upsertTask(
+                task.copy(
+                    id = 0,
+                    completed = false,
+                    inProgress = false,
+                    workStartedAtMs = 0L,
+                    actualMinutes = 0,
+                    scheduledDateJalali = nextDay.key(),
+                    srStage = nextStage,
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+            _statusMessage.value = "🔁 نوبت بعدی برای ${JalaliDate.formatDay(nextDay)} (فاصله ${JalaliDate.toPersianDigits(offsetDays)} روزه) زمان‌بندی شد"
+        }
+    }
+
     fun toggleTaskComplete(task: TaskEntity) = viewModelScope.launch {
         _undoTask.value = task
         val nowCompleted = !task.completed
-        dao.upsertTask(task.copy(completed = nowCompleted, inProgress = false))
+        val addedMin = if (nowCompleted && task.workStartedAtMs > 0L) {
+            ((System.currentTimeMillis() - task.workStartedAtMs) / 60_000L).toInt().coerceAtLeast(1)
+        } else 0
+        dao.upsertTask(
+            task.copy(
+                completed = nowCompleted,
+                inProgress = false,
+                workStartedAtMs = 0L,
+                actualMinutes = task.actualMinutes + addedMin
+            )
+        )
         if (nowCompleted) ReminderScheduler.cancelReminder(getApplication(), task.id)
         refreshWidget()
         if (nowCompleted && task.recurrenceRule != RecurrenceType.NONE.code) {
