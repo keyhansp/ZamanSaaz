@@ -3,6 +3,7 @@ package ir.zamansaz.pro
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
@@ -11,8 +12,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -21,9 +26,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
@@ -31,9 +36,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import ir.zamansaz.pro.music.MusicViewModel
 import ir.zamansaz.pro.service.BiometricLockHelper
 import ir.zamansaz.pro.ui.screens.*
+import ir.zamansaz.pro.ui.theme.AmberWarm
+import ir.zamansaz.pro.ui.theme.EmeraldOk
 import ir.zamansaz.pro.ui.theme.TealDeep
 import ir.zamansaz.pro.ui.theme.TealNeon
 import ir.zamansaz.pro.ui.theme.ZamanSazTheme
+import ir.zamansaz.pro.util.JalaliDate
 import ir.zamansaz.pro.video.VideoViewModel
 import ir.zamansaz.pro.viewmodel.FocusMode
 import ir.zamansaz.pro.viewmodel.PlannerViewModel
@@ -44,10 +52,15 @@ class MainActivity : FragmentActivity() {
         const val EXTRA_OPEN_TAB = "extra_open_tab"
     }
 
+    private var pendingSharedTextState = mutableStateOf<String?>(null)
+    private var pendingAudioUriState = mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val initialTab = intent?.getIntExtra(EXTRA_OPEN_TAB, 0)?.coerceIn(0, 5) ?: 0
+        extractSharedText(intent)?.let { pendingSharedTextState.value = it }
+        extractAudioViewUri(intent)?.let { pendingAudioUriState.value = it }
 
         setContent {
             val vm: PlannerViewModel = viewModel()
@@ -57,6 +70,15 @@ class MainActivity : FragmentActivity() {
             val dynamic by vm.dynamicColor.collectAsState()
             val biometricEnabled by vm.biometricEnabled.collectAsState()
             var unlocked by remember { mutableStateOf(!biometricEnabled) }
+            val sharedIncoming by pendingSharedTextState
+            val audioIncoming by pendingAudioUriState
+
+            LaunchedEffect(sharedIncoming) {
+                sharedIncoming?.let { txt ->
+                    vm.captureSharedText(txt)
+                    pendingSharedTextState.value = null
+                }
+            }
 
             LaunchedEffect(biometricEnabled) {
                 if (biometricEnabled && !unlocked && BiometricLockHelper.canAuthenticate(this@MainActivity)) {
@@ -88,10 +110,36 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 } else {
-                    ZamanSazRoot(vm = vm, musicVm = musicVm, videoVm = videoVm, initialTab = initialTab)
+                    ZamanSazRoot(vm = vm, musicVm = musicVm, videoVm = videoVm, initialTab = initialTab, incomingAudioUri = audioIncoming, onConsumedIncomingAudio = { pendingAudioUriState.value = null })
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractSharedText(intent)?.let { pendingSharedTextState.value = it }
+        extractAudioViewUri(intent)?.let { pendingAudioUriState.value = it }
+    }
+
+    private fun extractAudioViewUri(intent: Intent?): Uri? {
+        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+            val type = intent.type.orEmpty()
+            if (type.startsWith("audio/") || intent.data.toString().lowercase().let {
+                    it.endsWith(".mp3") || it.endsWith(".flac") || it.endsWith(".m4a") || it.endsWith(".wav") || it.endsWith(".ogg") || it.endsWith(".opus")
+                }) {
+                return intent.data
+            }
+        }
+        return null
+    }
+
+    private fun extractSharedText(intent: Intent?): String? {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            return intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotBlank() }
+        }
+        return null
     }
 }
 
@@ -101,12 +149,16 @@ fun ZamanSazRoot(
     vm: PlannerViewModel,
     musicVm: MusicViewModel,
     videoVm: VideoViewModel,
-    initialTab: Int = 0
+    initialTab: Int = 0,
+    incomingAudioUri: Uri? = null,
+    onConsumedIncomingAudio: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(initialTab) }
-    var mediaSubTab by remember { mutableIntStateOf(0) } // 0: موزیک (Sonic Ultra), 1: ویدیو (Cinema Pro)
+    var mediaSubTab by remember { mutableIntStateOf(0) } // 0: Music (Sonic Ultra), 1: Video (Cinema Pro)
     var showShutdown by remember { mutableStateOf(false) }
+    var showGlobalSearch by remember { mutableStateOf(false) }
+    val undoTask by vm.undoTask.collectAsState()
     val statusMsg by vm.statusMessage.collectAsState()
     val musicToast by musicVm.toastMsg.collectAsState()
     val musicPlayback by musicVm.playback.collectAsState()
@@ -158,7 +210,7 @@ fun ZamanSazRoot(
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "کار خود را به فارسی بگویید (مثلاً: مطالعه ساعت ۱۰ شصت دقیقه)")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "کار خود را به فارسی بگویید (مثلاً: فردا ۱۷:۳۰ تماس با دکتر #شخصی)")
         }
         try {
             voiceLauncher.launch(intent)
@@ -172,9 +224,27 @@ fun ZamanSazRoot(
         }
     }
 
+    LaunchedEffect(incomingAudioUri) {
+        incomingAudioUri?.let { uri ->
+            musicVm.importDirectAudioUris(listOf(uri))
+            tab = 4
+            mediaSubTab = 0
+            onConsumedIncomingAudio()
+        }
+    }
+
     LaunchedEffect(statusMsg) {
         statusMsg?.let {
-            snackbarHostState.showSnackbar(it)
+            val res = snackbarHostState.showSnackbar(
+                message = it,
+                actionLabel = if (undoTask != null) "بازگردانی" else null,
+                duration = SnackbarDuration.Short
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                vm.undoLastTask()
+            } else {
+                vm.clearUndo()
+            }
             vm.clearStatusMessage()
         }
     }
@@ -204,6 +274,9 @@ fun ZamanSazRoot(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showGlobalSearch = true }) {
+                        Icon(Icons.Rounded.Search, contentDescription = "جستجوی سراسری")
+                    }
                     IconButton(onClick = { launchPersianVoiceCapture() }) {
                         Icon(Icons.Rounded.Mic, contentDescription = "ثبت صوتی فارسی")
                     }
@@ -213,36 +286,48 @@ fun ZamanSazRoot(
         },
         bottomBar = {
             Column {
-                // Persistent Mini-Player Bar when music is active and user is outside the music screen
                 val activeTrack = musicPlayback.currentTrack
                 if (activeTrack != null && !(tab == 4 && mediaSubTab == 0)) {
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Surface(
-                        color = TealDeep.copy(alpha = 0.25f),
-                        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            tab = 4
-                            mediaSubTab = 0
-                        }
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            color = TealDeep.copy(alpha = 0.25f),
+                            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pointerInput(activeTrack.uri) {
+                                    var dragTotal = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragTotal = 0f },
+                                        onDragEnd = {
+                                            if (dragTotal < -90f) musicVm.nextTrack()
+                                            else if (dragTotal > 90f) musicVm.prevTrack()
+                                        },
+                                        onHorizontalDrag = { _, dragAmount -> dragTotal += dragAmount }
+                                    )
+                                }
+                                .clickable {
+                                    tab = 4
+                                    mediaSubTab = 0
+                                }
                         ) {
-                            Icon(Icons.Rounded.GraphicEq, null, tint = TealNeon, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(activeTrack.title, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(activeTrack.artist, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            IconButton(onClick = { musicVm.togglePlayPause() }, modifier = Modifier.size(34.dp)) {
-                                Icon(if (musicPlayback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = TealNeon)
-                            }
-                            IconButton(onClick = { musicVm.nextTrack() }, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Rounded.SkipNext, null, tint = TealNeon)
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.GraphicEq, null, tint = TealNeon, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(activeTrack.title, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(activeTrack.artist, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(onClick = { musicVm.togglePlayPause() }, modifier = Modifier.size(34.dp)) {
+                                    Icon(if (musicPlayback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = TealNeon)
+                                }
+                                IconButton(onClick = { musicVm.nextTrack() }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Rounded.SkipNext, null, tint = TealNeon)
+                                }
                             }
                         }
-                    }
                     }
                 }
 
@@ -269,7 +354,7 @@ fun ZamanSazRoot(
     ) { padding ->
         Box(Modifier.padding(padding)) {
             when (tab) {
-                0 -> TodayScreen(
+                0 -> ClarityTodayScreen(
                     vm = vm,
                     onStartMicroFocus = { id -> vm.selectFocusMode(FocusMode.MICRO, id, autoStart = true); tab = 3 },
                     onStartFocus = { id -> vm.selectFocusMode(FocusMode.POMODORO, id, autoStart = false); tab = 3 },
@@ -283,34 +368,33 @@ fun ZamanSazRoot(
                 3 -> FocusScreen(vm)
                 4 -> CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Column(Modifier.fillMaxSize()) {
-                    // Media Hub Switcher: Audiophile Music (Sonic Ultra) <-> Cinema Video (PotPlayer + FFmpeg)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = mediaSubTab == 0,
-                            onClick = { mediaSubTab = 0 },
-                            label = { Text("🎧 Music (Sonic Ultra)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = mediaSubTab == 1,
-                            onClick = { mediaSubTab = 1 },
-                            label = { Text("🎬 Video (Cinema Pro)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Box(Modifier.weight(1f)) {
-                        if (mediaSubTab == 0) {
-                            MusicScreen(musicVm = musicVm)
-                        } else {
-                            VideoLibraryScreen(videoVm = videoVm)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = mediaSubTab == 0,
+                                onClick = { mediaSubTab = 0 },
+                                label = { Text("🎧 Music (Sonic Ultra)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = mediaSubTab == 1,
+                                onClick = { mediaSubTab = 1 },
+                                label = { Text("🎬 Video (Cinema Pro)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Box(Modifier.weight(1f)) {
+                            if (mediaSubTab == 0) {
+                                MusicScreen(musicVm = musicVm)
+                            } else {
+                                VideoLibraryScreen(videoVm = videoVm)
+                            }
                         }
                     }
-                }
                 }
                 5 -> AnalyticsAndSettingsScreen(
                     vm = vm,
@@ -321,32 +405,154 @@ fun ZamanSazRoot(
         }
     }
 
+    // ═══ ENHANCED EVENING SHUTDOWN RITUAL (Today Stats + Rollover + Tomorrow Top 3 MIT Picker) ═══
     if (showShutdown) {
+        val allTasks by vm.tasks.collectAsState()
+        val todayKey = remember { JalaliDate.today().key() }
+        val todayList = allTasks.filter { !it.isInbox && (it.scheduledDateJalali == todayKey || it.scheduledDateJalali.isBlank()) }
+        val doneToday = todayList.count { it.completed }
+        val unfinishedToday = todayList.filter { !it.completed }
+        val pctToday = if (todayList.isNotEmpty()) (doneToday * 100) / todayList.size else 0
+
         var win by remember { mutableStateOf("") }
         var forgiveness by remember { mutableStateOf("") }
         var lesson by remember { mutableStateOf("") }
         var rating by remember { mutableFloatStateOf(4f) }
+        var rollover by remember { mutableStateOf(true) }
+        var tomorrowMits by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
         AlertDialog(
             onDismissRequest = { showShutdown = false },
-            title = { Text("🌙 مراسم پایان روز و خودبخشودگی") },
+            title = { Text("🌙 مراسم پایان روز و آماده‌سازی فردا") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("حلقه‌های باز ذهن را ببند و بدون عذاب وجدان کارهای ناتمام را به فردا منتقل کن:")
-                    OutlinedTextField(value = win, onValueChange = { win = it }, label = { Text("پیروزی امروز") })
-                    OutlinedTextField(value = forgiveness, onValueChange = { forgiveness = it }, label = { Text("جمله خودبخشودگی (Wohl 2010)") })
-                    OutlinedTextField(value = lesson, onValueChange = { lesson = it }, label = { Text("یک اصلاح کوچک برای فردا") })
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = TealDeep.copy(alpha = 0.22f), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "📊 خلاصه امروز: ${JalaliDate.toPersianDigits(doneToday)} از ${JalaliDate.toPersianDigits(todayList.size)} کار (${JalaliDate.toPersianDigits(pctToday)}٪)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = EmeraldOk
+                            )
+                            Text(
+                                "${JalaliDate.toPersianDigits(unfinishedToday.size)} کار ناتمام باقی مانده است.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (unfinishedToday.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Checkbox(checked = rollover, onCheckedChange = { rollover = it })
+                            Text("انتقال خودکار کارهای ناتمام امروز به فردا", fontSize = 12.sp)
+                        }
+                        Text("🎯 قفل کردن حداکثر ۳ کار اصلی فردا (MIT):", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AmberWarm)
+                        unfinishedToday.take(6).forEach { ut ->
+                            val picked = tomorrowMits.contains(ut.id)
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    tomorrowMits = if (picked) tomorrowMits - ut.id
+                                    else if (tomorrowMits.size < 3) tomorrowMits + ut.id else tomorrowMits
+                                }.padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    if (picked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    null,
+                                    tint = if (picked) AmberWarm else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(ut.title, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(value = win, onValueChange = { win = it }, label = { Text("پیروزی امروز") }, singleLine = true)
+                    OutlinedTextField(value = forgiveness, onValueChange = { forgiveness = it }, label = { Text("جمله خودبخشودگی (Wohl 2010)") }, singleLine = true)
+                    OutlinedTextField(value = lesson, onValueChange = { lesson = it }, label = { Text("یک اصلاح کوچک برای فردا") }, singleLine = true)
+                    Text("امتیاز روز: ${JalaliDate.toPersianDigits(rating.toInt())} از ۵", fontSize = 11.sp)
                     Slider(value = rating, onValueChange = { rating = it }, valueRange = 1f..5f, steps = 3)
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    vm.completeShutdownRitual(rating.toInt(), win.ifBlank { "پایان منظم روز" }, forgiveness, lesson, true)
+                    vm.completeShutdownRitual(
+                        rating = rating.toInt(),
+                        win = win.ifBlank { "پایان منظم روز" },
+                        forgiveness = forgiveness,
+                        lesson = lesson,
+                        rolloverUnfinished = rollover,
+                        tomorrowMitIds = tomorrowMits
+                    )
                     showShutdown = false
-                }) { Text("ثبت و پایان روز") }
+                }) { Text("ثبت و بستن روز") }
             },
             dismissButton = {
                 TextButton(onClick = { showShutdown = false }) { Text("انصراف") }
             }
+        )
+    }
+
+    if (showGlobalSearch) {
+        var q by remember { mutableStateOf("") }
+        val allTasks by vm.tasks.collectAsState()
+        val allProjects by vm.projects.collectAsState()
+        val allHabits by vm.habits.collectAsState()
+        val trimmed = q.trim()
+        val matchedTasks = if (trimmed.isBlank()) allTasks.take(6) else allTasks.filter {
+            it.title.contains(trimmed, true) || it.notes.contains(trimmed, true) || it.tags.contains(trimmed, true)
+        }.take(12)
+        val matchedProjects = if (trimmed.isBlank()) emptyList() else allProjects.filter {
+            it.name.contains(trimmed, true) || it.notes.contains(trimmed, true)
+        }
+        val matchedHabits = if (trimmed.isBlank()) emptyList() else allHabits.filter {
+            it.title.contains(trimmed, true)
+        }
+        AlertDialog(
+            onDismissRequest = { showGlobalSearch = false },
+            title = { Text("🔍 جستجوی سراسری Zurvan") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = q,
+                        onValueChange = { q = it },
+                        placeholder = { Text("جستجو در کارها، یادداشت‌ها، #تگ‌ها، پروژه‌ها...", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (matchedProjects.isNotEmpty()) {
+                        Text("📁 پروژه‌ها:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TealNeon)
+                        matchedProjects.forEach { p ->
+                            Text("• ${p.name}", fontSize = 12.sp)
+                        }
+                    }
+                    if (matchedTasks.isNotEmpty()) {
+                        Text("✅ کارها:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TealNeon)
+                        matchedTasks.forEach { t ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable { vm.toggleTaskComplete(t) }.padding(vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(if (t.completed) "☑ " else "○ ", color = TealNeon, fontWeight = FontWeight.Bold)
+                                Column(Modifier.weight(1f)) {
+                                    Text(t.title, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (t.tags.isNotBlank()) Text(t.tags, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    if (matchedHabits.isNotEmpty()) {
+                        Text("🔥 عادت‌ها:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TealNeon)
+                        matchedHabits.forEach { h -> Text("• ${h.title}", fontSize = 12.sp) }
+                    }
+                    if (trimmed.isNotBlank() && matchedTasks.isEmpty() && matchedProjects.isEmpty() && matchedHabits.isEmpty()) {
+                        Text("موردی یافت نشد.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showGlobalSearch = false }) { Text("بستن") } }
         )
     }
 }

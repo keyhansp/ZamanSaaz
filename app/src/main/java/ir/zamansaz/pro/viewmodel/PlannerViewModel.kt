@@ -11,15 +11,17 @@ import ir.zamansaz.pro.service.DigitalWellbeingTracker
 import ir.zamansaz.pro.service.DndFocusController
 import ir.zamansaz.pro.service.FocusNoisePlayer
 import ir.zamansaz.pro.service.FocusSoundMode
+import ir.zamansaz.pro.service.FocusTimerService
 import ir.zamansaz.pro.service.ReminderScheduler
 import ir.zamansaz.pro.util.BackupManager
 import ir.zamansaz.pro.util.BackupPayload
 import ir.zamansaz.pro.util.JalaliDate
 import ir.zamansaz.pro.util.JalaliDay
+import ir.zamansaz.pro.util.LocalAutoBackupInfo
 import ir.zamansaz.pro.util.PersianNlpParser
 import ir.zamansaz.pro.util.SmartScheduler
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import ir.zamansaz.pro.widget.ZamanSazWidget
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -63,6 +65,12 @@ object FranklinVirtues {
 class PlannerViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = AppDatabase.getInstance(application).plannerDao()
     private val prefs = application.getSharedPreferences("zamansaz_prefs", Context.MODE_PRIVATE)
+
+    val projects: StateFlow<List<ProjectEntity>> = dao.observeProjects()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val templates: StateFlow<List<TaskTemplateEntity>> = dao.observeTemplates()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val tasks: StateFlow<List<TaskEntity>> = dao.observeTasks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -115,6 +123,12 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
     private val _autoDndEnabled = MutableStateFlow(prefs.getBoolean("auto_dnd", false))
     val autoDndEnabled: StateFlow<Boolean> = _autoDndEnabled.asStateFlow()
 
+    private val _calmMode = MutableStateFlow(prefs.getBoolean("calm_mode_v11", true))
+    val calmMode: StateFlow<Boolean> = _calmMode.asStateFlow()
+
+    private val _autoBackups = MutableStateFlow<List<LocalAutoBackupInfo>>(emptyList())
+    val autoBackups: StateFlow<List<LocalAutoBackupInfo>> = _autoBackups.asStateFlow()
+
     // Jack Dorsey & Elon Musk Day Theming (Saturday=0 .. Friday=6)
     private val defaultDayThemes = listOf(
         "استراتژی و برنامه‌ریزی هفته",
@@ -164,15 +178,94 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    private var timerJob: Job? = null
+    private val _undoTask = MutableStateFlow<TaskEntity?>(null)
+    val undoTask: StateFlow<TaskEntity?> = _undoTask.asStateFlow()
+
+    private fun refreshWidget() {
+        viewModelScope.launch { ZamanSazWidget.refreshAll(getApplication()) }
+    }
+
+    fun undoLastTask() = viewModelScope.launch {
+        val prev = _undoTask.value ?: return@launch
+        dao.upsertTask(prev)
+        _undoTask.value = null
+        refreshWidget()
+        _statusMessage.value = "↩️ کار «${prev.title}» بازگردانی شد"
+    }
+
+    fun clearUndo() { _undoTask.value = null }
 
     init {
         refreshDigitalWellbeing()
+        FocusTimerService.loadTodayMinutes(application)
+        // Observe live Foreground FocusTimerService state
+        viewModelScope.launch {
+            FocusTimerService.state.collect { fs ->
+                val mode = FocusMode.entries.find { it.name == fs.modeName } ?: FocusMode.POMODORO
+                _timerState.value = TimerUiState(
+                    mode = mode,
+                    remainingSec = fs.remainingSec,
+                    flowElapsedSec = fs.flowElapsedSec,
+                    isRunning = fs.isRunning,
+                    isWorkPhase = fs.isWorkPhase,
+                    activeTaskId = fs.activeTaskId,
+                    minutesToday = fs.minutesToday
+                )
+                if (!fs.isRunning && _autoDndEnabled.value) {
+                    DndFocusController.restoreNormalMode(getApplication())
+                }
+                fs.lastCompletionEvent?.let { msg ->
+                    _statusMessage.value = msg
+                    FocusTimerService.clearCompletionEvent()
+                }
+            }
+        }
+        // Auto-rotating daily local backup once per Jalali day
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshAutoBackupsList()
+            val todayKey = JalaliDate.today().key()
+            val lastAuto = prefs.getString("last_auto_backup_day", "")
+            if (lastAuto != todayKey) {
+                // Wait briefly for initial DB flows to emit if data exists
+                kotlinx.coroutines.delay(2000)
+                if (tasks.value.isNotEmpty() || projects.value.isNotEmpty() || habits.value.isNotEmpty()) {
+                    val ok = BackupManager.writeAutoSnapshot(getApplication(), buildBackupJson())
+                    if (ok) {
+                        prefs.edit().putString("last_auto_backup_day", todayKey).apply()
+                        refreshAutoBackupsList()
+                    }
+                }
+            }
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
         FocusNoisePlayer.stop()
+    }
+
+    fun refreshAutoBackupsList() {
+        _autoBackups.value = BackupManager.listAutoSnapshots(getApplication())
+    }
+
+    fun triggerManualLocalSnapshot() = viewModelScope.launch(Dispatchers.IO) {
+        val ok = BackupManager.writeAutoSnapshot(getApplication(), buildBackupJson())
+        if (ok) {
+            prefs.edit().putString("last_auto_backup_day", JalaliDate.today().key()).apply()
+            refreshAutoBackupsList()
+            _statusMessage.value = "💾 نسخه پشتیبان خودکار امروز در حافظه گوشی ذخیره شد"
+        } else {
+            _statusMessage.value = "خطا در ذخیره پشتیبان خودکار"
+        }
+    }
+
+    fun restoreAutoBackup(filePath: String) = viewModelScope.launch {
+        val raw = BackupManager.readAutoSnapshot(filePath)
+        if (raw.isNullOrBlank()) {
+            _statusMessage.value = "فایل پشتیبان یافت نشد"
+        } else {
+            restoreFromBackupJson(raw)
+        }
     }
 
     fun todayPersianWeekdayIndex(): Int = when (Calendar.getInstance().get(Calendar.DAY_OF_WEEK)) {
@@ -235,11 +328,25 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
 
     fun scheduleAlarmForTask(task: TaskEntity) {
         val time = task.scheduledStart.ifBlank { "09:00" }
-        val ok = ReminderScheduler.scheduleDailyTime(getApplication(), task.id, task.title, task.ifThen, time)
+        val ok = ReminderScheduler.scheduleExactJalali(getApplication(), task.id, task.title, task.ifThen, task.scheduledDateJalali, time, task.reminderLeadMinutes)
         _statusMessage.value = if (ok) "🔔 یادآور دقیق برای ساعت ${JalaliDate.toPersianDigits(time)} تنظیم شد" else "تنظیم یادآور ناموفق بود"
     }
 
     fun clearStatusMessage() { _statusMessage.value = null }
+
+    fun captureSharedText(sharedText: String) {
+        val clean = sharedText.trim()
+        if (clean.isBlank()) return
+        val lines = clean.lines().filter { it.isNotBlank() }
+        val titleLine = lines.firstOrNull()?.take(120) ?: clean.take(120)
+        val extraNotes = if (lines.size > 1) lines.drop(1).joinToString("\n") else if (clean.length > 120) clean else ""
+        addQuickTask(
+            rawInput = titleLine,
+            toInbox = true,
+            notes = extraNotes
+        )
+        _statusMessage.value = "📥 متن اشتراک‌گذاری‌شده به اینباکس Zurvan اضافه شد"
+    }
 
     fun quickAddNaturalLanguage(
         rawInput: String,
@@ -251,6 +358,8 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
     ) {
         if (rawInput.isBlank()) return
         val parsed = PersianNlpParser.parse(rawInput)
+        val finalDate = parsed.targetDateKey ?: targetDateKey
+        val finalRecurrence = if (parsed.recurrence != RecurrenceType.NONE) parsed.recurrence else recurrence
         val timeStr = if (parsed.startHour != null) {
             "${parsed.startHour.toString().padStart(2, '0')}:${(parsed.startMinute ?: 0).toString().padStart(2, '0')}"
         } else ""
@@ -262,26 +371,46 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
                     category = parsed.category,
                     estMinutes = parsed.durationMinutes,
                     isMIT = parsed.isMIT && tasks.value.count { it.isMIT } < 3,
-                    scheduledDateJalali = targetDateKey,
+                    scheduledDateJalali = finalDate,
                     scheduledStart = timeStr,
                     ifThen = ifThen.trim(),
                     microStep = microStep.trim(),
                     temptationBundle = temptationBundle.trim(),
-                    recurrenceRule = recurrence.code
+                    recurrenceRule = finalRecurrence.code,
+                    tags = parsed.tags,
+                    reminderEnabled = timeStr.isNotBlank()
                 )
             )
             if (timeStr.isNotBlank()) {
-                ReminderScheduler.scheduleDailyTime(getApplication(), id, parsed.title, ifThen, timeStr)
+                ReminderScheduler.scheduleExactJalali(getApplication(), id, parsed.title, ifThen, finalDate, timeStr, 0)
             }
+            refreshWidget()
+            _statusMessage.value = "✅ «${parsed.title}» ثبت شد"
         }
     }
 
     fun updateTask(updated: TaskEntity) = viewModelScope.launch {
         dao.upsertTask(updated)
-        if (updated.scheduledStart.isNotBlank()) {
-            ReminderScheduler.scheduleDailyTime(getApplication(), updated.id, updated.title, updated.ifThen, updated.scheduledStart)
+        if (updated.reminderEnabled && updated.scheduledStart.isNotBlank()) {
+            ReminderScheduler.scheduleExactJalali(
+                getApplication(), updated.id, updated.title, updated.ifThen,
+                updated.scheduledDateJalali, updated.scheduledStart, updated.reminderLeadMinutes
+            )
+        } else {
+            ReminderScheduler.cancelReminder(getApplication(), updated.id)
         }
+        refreshWidget()
         _statusMessage.value = "✏️ تغییرات کار ذخیره شد"
+    }
+
+    fun moveTaskOrder(orderedList: List<TaskEntity>, fromIndex: Int, toIndex: Int) = viewModelScope.launch {
+        if (fromIndex !in orderedList.indices || toIndex !in orderedList.indices || fromIndex == toIndex) return@launch
+        val mutable = orderedList.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        val reindexed = mutable.mapIndexed { idx, t -> t.copy(sortOrder = idx + 1) }
+        dao.updateTasks(reindexed)
+        refreshWidget()
     }
 
     fun addSubtask(task: TaskEntity, title: String) = viewModelScope.launch {
@@ -299,8 +428,11 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleTaskComplete(task: TaskEntity) = viewModelScope.launch {
+        _undoTask.value = task
         val nowCompleted = !task.completed
         dao.upsertTask(task.copy(completed = nowCompleted, inProgress = false))
+        if (nowCompleted) ReminderScheduler.cancelReminder(getApplication(), task.id)
+        refreshWidget()
         if (nowCompleted && task.recurrenceRule != RecurrenceType.NONE.code) {
             val baseDay = if (task.scheduledDateJalali.isNotBlank()) {
                 JalaliDate.parseKey(task.scheduledDateJalali)
@@ -309,8 +441,19 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
             val spacedIntervals = intArrayOf(1, 3, 7, 14, 30)
             val (offsetDays, nextStage) = when (task.recurrenceRule) {
                 RecurrenceType.DAILY.code -> 1 to 0
+                RecurrenceType.WEEKDAYS.code -> {
+                    val dow = JalaliDate.dayOfWeekIndex(baseDay)
+                    val jump = when (dow) {
+                        4 -> 3 // Wed -> Sat
+                        5 -> 2 // Thu -> Sat
+                        else -> 1
+                    }
+                    jump to 0
+                }
                 RecurrenceType.WEEKLY.code -> 7 to 0
-                RecurrenceType.MONTHLY.code -> 30 to 0
+                RecurrenceType.MONTHLY.code -> JalaliDate.daysInMonth(baseDay.year, baseDay.month) to 0
+                RecurrenceType.AFTER_3_DAYS.code -> 3 to 0
+                RecurrenceType.AFTER_7_DAYS.code -> 7 to 0
                 RecurrenceType.SPACED.code -> {
                     val idx = task.srStage.coerceIn(0, spacedIntervals.lastIndex)
                     spacedIntervals[idx] to (idx + 1).coerceAtMost(spacedIntervals.lastIndex)
@@ -351,7 +494,49 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
         dao.upsertTask(task.copy(inProgress = !task.inProgress))
     }
 
-    fun deleteTask(task: TaskEntity) = viewModelScope.launch { dao.deleteTask(task) }
+    fun deleteTask(task: TaskEntity) = viewModelScope.launch {
+        _undoTask.value = task
+        ReminderScheduler.cancelReminder(getApplication(), task.id)
+        dao.deleteTask(task)
+        refreshWidget()
+        _statusMessage.value = "🗑️ «${task.title}» حذف شد"
+    }
+
+    // ═══ Templates (Reusable Multi-Step Checklists) ═══
+    fun addTemplate(name: String, estMinutes: Int, subtaskLines: String, tags: String = "") = viewModelScope.launch {
+        if (name.isBlank()) return@launch
+        val items = subtaskLines.lines().map { it.trim() }.filter { it.isNotBlank() }.map { SubtaskItem(it, false) }
+        dao.upsertTemplate(
+            TaskTemplateEntity(
+                name = name.trim(),
+                estMinutes = estMinutes.coerceIn(5, 360),
+                subtasksRaw = encodeSubtasks(items),
+                tags = tags.trim()
+            )
+        )
+        _statusMessage.value = "📋 قالب «${name.trim()}» ذخیره شد"
+    }
+
+    fun deleteTemplate(template: TaskTemplateEntity) = viewModelScope.launch {
+        dao.deleteTemplate(template)
+        _statusMessage.value = "قالب حذف شد"
+    }
+
+    fun applyTemplateToDate(template: TaskTemplateEntity, targetDateKey: String = JalaliDate.today().key()) = viewModelScope.launch {
+        dao.upsertTask(
+            TaskEntity(
+                title = template.name,
+                category = template.category,
+                estMinutes = template.estMinutes,
+                subtasksRaw = template.subtasksRaw,
+                tags = template.tags,
+                scheduledDateJalali = targetDateKey,
+                isInbox = false
+            )
+        )
+        refreshWidget()
+        _statusMessage.value = "📋 چک‌لیست «${template.name}» به برنامه اضافه شد"
+    }
 
     fun runSmartAutoSchedule() = viewModelScope.launch {
         val todayKey = JalaliDate.today().key()
@@ -469,10 +654,30 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteDistraction(item: DistractionEntity) = viewModelScope.launch { dao.deleteDistraction(item) }
 
-    fun completeShutdownRitual(rating: Int, win: String, forgiveness: String, lesson: String, rolloverUnfinished: Boolean) = viewModelScope.launch {
-        if (rolloverUnfinished) {
-            val rolled = tasks.value.map { if (!it.completed) it.copy(scheduledStart = "") else it }
-            dao.updateTasks(rolled)
+    fun completeShutdownRitual(
+        rating: Int,
+        win: String,
+        forgiveness: String,
+        lesson: String,
+        rolloverUnfinished: Boolean,
+        tomorrowMitIds: Set<Long> = emptySet()
+    ) = viewModelScope.launch {
+        val todayKey = JalaliDate.today().key()
+        val tomorrowKey = JalaliDate.addDays(JalaliDate.today(), 1).key()
+        val updatedList = tasks.value.mapNotNull { t ->
+            val shouldRoll = rolloverUnfinished && !t.completed && !t.isInbox &&
+                (t.scheduledDateJalali == todayKey || t.scheduledDateJalali.isBlank())
+            val makeMit = tomorrowMitIds.contains(t.id)
+            if (shouldRoll || makeMit) {
+                t.copy(
+                    scheduledDateJalali = if (shouldRoll || makeMit) tomorrowKey else t.scheduledDateJalali,
+                    scheduledStart = if (shouldRoll) "" else t.scheduledStart,
+                    isMIT = if (tomorrowMitIds.isNotEmpty()) makeMit else t.isMIT
+                )
+            } else null
+        }
+        if (updatedList.isNotEmpty()) {
+            dao.updateTasks(updatedList)
         }
         dao.insertShutdownLog(
             ShutdownLogEntity(
@@ -483,10 +688,13 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
                 lesson = lesson
             )
         )
-        _statusMessage.value = "🌙 پایان روز با آرامش و خودبخشودگی ثبت شد"
+        refreshWidget()
+        _statusMessage.value = "🌙 پایان روز ثبت شد و کارهای ناتمام با آرامش به فردا منتقل شدند"
     }
 
     fun clearAllData() = viewModelScope.launch {
+        dao.clearProjects()
+        dao.clearTemplates()
         dao.clearTasks()
         dao.clearOkrGoals()
         dao.clearAvoidItems()
@@ -497,13 +705,16 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
         dao.clearEnergyLogs()
         dao.clearDistractions()
         dao.clearShutdownLogs()
-        _timerState.value = TimerUiState()
+        FocusTimerService.sendAction(getApplication(), FocusTimerService.ACTION_STOP)
         _morningIntention.value = ""
+        refreshWidget()
         _statusMessage.value = "🧹 همه داده‌ها پاک شد — آماده شروع از صفر!"
     }
 
     fun buildBackupJson(): String = BackupManager.exportToJson(
         BackupPayload(
+            projects = projects.value,
+            templates = templates.value,
             tasks = tasks.value,
             habits = habits.value,
             woops = woops.value,
@@ -516,109 +727,207 @@ class PlannerViewModel(application: Application) : AndroidViewModel(application)
     fun restoreFromBackupJson(rawJson: String) = viewModelScope.launch {
         try {
             val payload = BackupManager.importFromJson(rawJson)
+            payload.projects.forEach { dao.upsertProject(it) }
+            payload.templates.forEach { dao.upsertTemplate(it) }
             payload.tasks.forEach { dao.upsertTask(it) }
             payload.habits.forEach { dao.upsertHabit(it) }
             payload.woops.forEach { dao.insertWoop(it) }
             payload.preMortems.forEach { dao.insertPreMortem(it) }
             payload.kptLogs.forEach { dao.insertKptRetro(it) }
             payload.shutdownLogs.forEach { dao.insertShutdownLog(it) }
+            refreshWidget()
             _statusMessage.value = "✅ بازیابی کامل پشتیبان انجام شد (${JalaliDate.toPersianDigits(payload.tasks.size)} کار)"
         } catch (_: Exception) {
             _statusMessage.value = "خطا در خواندن فایل پشتیبان JSON"
         }
     }
 
+    // ═══ Foreground Service-Backed Focus Timer ═══
     fun selectFocusMode(mode: FocusMode, taskId: Long? = _timerState.value.activeTaskId, autoStart: Boolean = false) {
-        timerJob?.cancel()
         if (_autoDndEnabled.value) DndFocusController.restoreNormalMode(getApplication())
-        _timerState.value = _timerState.value.copy(
-            mode = mode,
-            isWorkPhase = true,
-            remainingSec = if (mode == FocusMode.FLOWTIME) 0 else mode.workMinutes * 60,
-            flowElapsedSec = 0,
-            isRunning = false,
-            activeTaskId = taskId
-        )
+        val taskTitle = tasks.value.find { it.id == taskId }?.title.orEmpty()
+        FocusTimerService.sendAction(getApplication(), FocusTimerService.ACTION_STOP)
+        FocusTimerService.updateSelection(mode.name, mode.workMinutes, mode.restMinutes, taskId, taskTitle)
         if (autoStart) toggleTimer()
     }
 
-    fun finishFlowtimeAndRest() = viewModelScope.launch {
-        timerJob?.cancel()
+    fun finishFlowtimeAndRest() {
         if (_autoDndEnabled.value) DndFocusController.restoreNormalMode(getApplication())
-        val st = _timerState.value
-        val earnedMin = (st.flowElapsedSec / 60).coerceAtLeast(1)
-        val restMin = (earnedMin / 5).coerceIn(3, 25)
-        tasks.value.find { it.id == st.activeTaskId }?.let { t ->
-            dao.upsertTask(t.copy(actualMinutes = t.actualMinutes + earnedMin))
-        }
-        _timerState.value = st.copy(
-            isRunning = false,
-            isWorkPhase = false,
-            remainingSec = restMin * 60,
-            flowElapsedSec = 0,
-            minutesToday = st.minutesToday + earnedMin
-        )
-        _statusMessage.value = "🌊 ${JalaliDate.toPersianDigits(earnedMin)} دقیقه جریان آزاد ثبت شد — ${JalaliDate.toPersianDigits(restMin)} دقیقه استراحت متناسب آماده است!"
+        FocusTimerService.sendAction(getApplication(), FocusTimerService.ACTION_FINISH_FLOW)
     }
 
     fun toggleTimer() {
         val current = _timerState.value
         if (current.isRunning) {
-            timerJob?.cancel()
             if (_autoDndEnabled.value) DndFocusController.restoreNormalMode(getApplication())
-            _timerState.value = current.copy(isRunning = false)
-            return
-        }
-        if (_autoDndEnabled.value && current.isWorkPhase) {
-            DndFocusController.enableDeepWorkShield(getApplication())
-        }
-        _timerState.value = current.copy(isRunning = true)
-        timerJob?.cancel()
-        timerJob = viewModelScope.launch {
-            if (_timerState.value.mode == FocusMode.FLOWTIME && _timerState.value.isWorkPhase) {
-                while (_timerState.value.isRunning) {
-                    delay(1000)
-                    _timerState.value = _timerState.value.copy(flowElapsedSec = _timerState.value.flowElapsedSec + 1)
-                }
-            } else {
-                while (_timerState.value.isRunning && _timerState.value.remainingSec > 0) {
-                    delay(1000)
-                    _timerState.value = _timerState.value.copy(remainingSec = _timerState.value.remainingSec - 1)
-                }
-                if (_timerState.value.remainingSec == 0) {
-                    val st = _timerState.value
-                    if (st.isWorkPhase) {
-                        if (_autoDndEnabled.value) DndFocusController.restoreNormalMode(getApplication())
-                        val earned = st.mode.workMinutes
-                        tasks.value.find { it.id == st.activeTaskId }?.let { t ->
-                            dao.upsertTask(t.copy(actualMinutes = t.actualMinutes + earned))
-                        }
-                        _timerState.value = st.copy(
-                            isRunning = false, isWorkPhase = false,
-                            remainingSec = st.mode.restMinutes * 60,
-                            minutesToday = st.minutesToday + earned
-                        )
-                        _statusMessage.value = "🌿 وقت استراحت کوتاه و تنفس ۴-۴-۴-۴ برای بازیابی انرژی (Albulescu 2022)"
-                    } else {
-                        _timerState.value = st.copy(
-                            isRunning = false, isWorkPhase = true,
-                            remainingSec = if (st.mode == FocusMode.FLOWTIME) 0 else st.mode.workMinutes * 60
-                        )
-                    }
-                }
+            FocusTimerService.sendAction(getApplication(), FocusTimerService.ACTION_TOGGLE_PAUSE)
+        } else {
+            if (_autoDndEnabled.value && current.isWorkPhase) {
+                DndFocusController.enableDeepWorkShield(getApplication())
             }
+            FocusTimerService.startOrResume(getApplication())
         }
     }
 
     fun resetTimer() {
-        timerJob?.cancel()
         if (_autoDndEnabled.value) DndFocusController.restoreNormalMode(getApplication())
-        val st = _timerState.value
-        _timerState.value = st.copy(
-            isRunning = false,
-            flowElapsedSec = 0,
-            remainingSec = if (st.mode == FocusMode.FLOWTIME && st.isWorkPhase) 0 else (if (st.isWorkPhase) st.mode.workMinutes else st.mode.restMinutes) * 60
+        FocusTimerService.sendAction(getApplication(), FocusTimerService.ACTION_STOP)
+    }
+
+    // ═══ v11–v13 ZURVAN CLARITY & FLOW: Projects, GTD Inbox, NLP Quick Add, Timeblocking & Triage ═══
+    fun setCalmMode(enabled: Boolean) {
+        _calmMode.value = enabled
+        prefs.edit().putBoolean("calm_mode_v11", enabled).apply()
+    }
+
+    fun addProject(name: String, area: LifeArea, notes: String = "") = viewModelScope.launch {
+        if (name.isBlank()) return@launch
+        dao.upsertProject(ProjectEntity(name = name.trim(), area = area.code, notes = notes.trim()))
+        _statusMessage.value = "📁 پروژه «${name.trim()}» ساخته شد"
+    }
+
+    fun updateProject(project: ProjectEntity) = viewModelScope.launch {
+        dao.upsertProject(project)
+        _statusMessage.value = "✏️ پروژه به‌روزرسانی شد"
+    }
+
+    fun deleteProject(project: ProjectEntity) = viewModelScope.launch {
+        tasks.value.filter { it.projectId == project.id }.forEach {
+            dao.upsertTask(it.copy(projectId = null))
+        }
+        dao.deleteProject(project)
+        _statusMessage.value = "پروژه حذف شد"
+    }
+
+    fun addQuickTask(
+        rawInput: String,
+        toInbox: Boolean = false,
+        projectId: Long? = null,
+        targetDateKey: String = JalaliDate.today().key(),
+        notes: String = "",
+        recurrence: RecurrenceType = RecurrenceType.NONE,
+        enableReminder: Boolean = false,
+        explicitTime: String = "",
+        tags: String = "",
+        reminderLeadMinutes: Int = 0
+    ) {
+        if (rawInput.isBlank()) return
+        val parsed = PersianNlpParser.parse(rawInput)
+        val finalDate = parsed.targetDateKey ?: targetDateKey
+        val finalRecurrence = if (parsed.recurrence != RecurrenceType.NONE) parsed.recurrence else recurrence
+        val mergedTags = listOf(tags.trim(), parsed.tags.trim()).filter { it.isNotBlank() }.joinToString(" ")
+        val nlpTime = if (parsed.startHour != null) {
+            "${parsed.startHour.toString().padStart(2, '0')}:${(parsed.startMinute ?: 0).toString().padStart(2, '0')}"
+        } else ""
+        val timeStr = explicitTime.ifBlank { nlpTime }
+        val effectiveInbox = toInbox && parsed.targetDateKey == null && timeStr.isBlank()
+        viewModelScope.launch {
+            val id = dao.upsertTask(
+                TaskEntity(
+                    title = parsed.title,
+                    quadrant = parsed.quadrant,
+                    category = parsed.category,
+                    estMinutes = parsed.durationMinutes,
+                    isMIT = !effectiveInbox && parsed.isMIT && tasks.value.count { it.isMIT } < 3,
+                    scheduledDateJalali = if (effectiveInbox) "" else finalDate,
+                    scheduledStart = if (effectiveInbox) "" else timeStr,
+                    recurrenceRule = finalRecurrence.code,
+                    projectId = projectId,
+                    isInbox = effectiveInbox,
+                    notes = notes.trim(),
+                    reminderEnabled = enableReminder || timeStr.isNotBlank(),
+                    tags = mergedTags,
+                    reminderLeadMinutes = reminderLeadMinutes
+                )
+            )
+            if (!effectiveInbox && (enableReminder || timeStr.isNotBlank())) {
+                val alarmTime = timeStr.ifBlank { "09:00" }
+                ReminderScheduler.scheduleExactJalali(
+                    getApplication(), id, parsed.title, "", finalDate, alarmTime, reminderLeadMinutes
+                )
+            }
+            refreshWidget()
+            _statusMessage.value = if (effectiveInbox) "📥 به اینباکس اضافه شد" else "✅ به برنامه اضافه شد"
+        }
+    }
+
+    fun triageMoveToToday(task: TaskEntity) = viewModelScope.launch {
+        dao.upsertTask(task.copy(scheduledDateJalali = JalaliDate.today().key(), isInbox = false))
+        refreshWidget()
+    }
+
+    fun triageMoveToTomorrow(task: TaskEntity) = viewModelScope.launch {
+        _undoTask.value = task
+        val tomorrow = JalaliDate.addDays(JalaliDate.today(), 1).key()
+        dao.upsertTask(task.copy(scheduledDateJalali = tomorrow, isInbox = false))
+        refreshWidget()
+        _statusMessage.value = "📅 «${task.title}» به فردا منتقل شد"
+    }
+
+    fun triageMoveAllOverdueToToday() = viewModelScope.launch {
+        val todayKey = JalaliDate.today().key()
+        val overdue = tasks.value.filter { !it.completed && !it.isInbox && it.scheduledDateJalali.isNotBlank() && it.scheduledDateJalali < todayKey }
+        if (overdue.isNotEmpty()) {
+            dao.updateTasks(overdue.map { it.copy(scheduledDateJalali = todayKey) })
+            refreshWidget()
+            _statusMessage.value = "☀️ ${JalaliDate.toPersianDigits(overdue.size)} کار عقب‌افتاده به امروز منتقل شد"
+        }
+    }
+
+    fun moveTaskToDate(task: TaskEntity, dateKey: String) = viewModelScope.launch {
+        dao.upsertTask(task.copy(scheduledDateJalali = dateKey, isInbox = false))
+        refreshWidget()
+    }
+
+    fun assignTaskToProject(task: TaskEntity, projectId: Long?) = viewModelScope.launch {
+        dao.upsertTask(task.copy(projectId = projectId, isInbox = false))
+    }
+
+    fun scheduleTaskAtHour(task: TaskEntity, dateKey: String, startHHmm: String, enableReminder: Boolean = true) = viewModelScope.launch {
+        dao.upsertTask(
+            task.copy(
+                scheduledDateJalali = dateKey,
+                scheduledStart = startHHmm,
+                isInbox = false,
+                reminderEnabled = enableReminder
+            )
         )
+        if (enableReminder) {
+            ReminderScheduler.scheduleExactJalali(getApplication(), task.id, task.title, task.ifThen, dateKey, startHHmm, task.reminderLeadMinutes)
+        }
+        refreshWidget()
+        _statusMessage.value = "⏰ «${task.title}» روی ساعت ${JalaliDate.toPersianDigits(startHHmm)} چیده شد"
+    }
+
+    fun shiftTaskTime(task: TaskEntity, deltaMinutes: Int) = viewModelScope.launch {
+        val parts = task.scheduledStart.split(":")
+        val baseMins = if (parts.size == 2) {
+            (parts[0].toIntOrNull() ?: 9) * 60 + (parts[1].toIntOrNull() ?: 0)
+        } else 9 * 60
+        val next = (baseMins + deltaMinutes).coerceIn(6 * 60, 23 * 60)
+        val hhmm = "%02d:%02d".format(next / 60, next % 60)
+        dao.upsertTask(task.copy(scheduledStart = hhmm, isInbox = false))
+        if (task.reminderEnabled) {
+            ReminderScheduler.scheduleExactJalali(getApplication(), task.id, task.title, task.ifThen, task.scheduledDateJalali, hhmm, task.reminderLeadMinutes)
+        }
+    }
+
+    fun resizeTaskDuration(task: TaskEntity, deltaMinutes: Int) = viewModelScope.launch {
+        val nextDur = (task.estMinutes + deltaMinutes).coerceIn(15, 360)
+        dao.upsertTask(task.copy(estMinutes = nextDur))
+    }
+
+    fun toggleTaskReminder(task: TaskEntity) = viewModelScope.launch {
+        val next = !task.reminderEnabled
+        val time = task.scheduledStart.ifBlank { "09:00" }
+        dao.upsertTask(task.copy(reminderEnabled = next, scheduledStart = if (next && task.scheduledStart.isBlank()) time else task.scheduledStart))
+        if (next) {
+            ReminderScheduler.scheduleExactJalali(getApplication(), task.id, task.title, task.ifThen, task.scheduledDateJalali, time, task.reminderLeadMinutes)
+            _statusMessage.value = "🔔 یادآور ساعت ${JalaliDate.toPersianDigits(time)} فعال شد"
+        } else {
+            ReminderScheduler.cancelReminder(getApplication(), task.id)
+            _statusMessage.value = "🔕 یادآور خاموش شد"
+        }
     }
 
     fun setDarkTheme(enabled: Boolean) { _darkTheme.value = enabled; prefs.edit().putBoolean("dark", enabled).apply() }

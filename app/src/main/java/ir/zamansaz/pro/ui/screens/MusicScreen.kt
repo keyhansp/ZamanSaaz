@@ -5,6 +5,14 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
+import android.app.Activity
+import android.content.Intent
+import android.provider.MediaStore
+import androidx.activity.result.IntentSenderRequest
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -84,10 +92,23 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
     val lyrics by musicVm.lyrics.collectAsState()
     val bars by musicVm.visualizerBars.collectAsState()
     val isScanning by musicVm.isScanning.collectAsState()
+    val blacklistedFolders by musicVm.blacklistedFolders.collectAsState()
+    val minDurationSec by musicVm.minDurationSec.collectAsState()
+    val activeOutputRoute by musicVm.activeOutputRoute.collectAsState()
+    val autoEqByRoute by musicVm.autoEqByRoute.collectAsState()
+    val autoPlayOnConnect by musicVm.autoPlayOnConnect.collectAsState()
+    val activeReplayGainDb by musicVm.activeReplayGainDb.collectAsState()
+    val visibleLibrary = remember(library, blacklistedFolders, minDurationSec) {
+        musicVm.filteredLibrary(library)
+    }
 
-    // Keep Screen On while playing (jetAudio option)
-    DisposableEffect(playback.keepScreenOn, playback.isPlaying) {
-        view.keepScreenOn = playback.keepScreenOn && playback.isPlaying
+    var showCarMode by remember { mutableStateOf(false) }
+    var pendingDeleteTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
+    var pendingTagWrite by remember { mutableStateOf<Pair<AudioTrackItem, Triple<String, String, String>>?>(null) }
+
+    // Keep Screen On while playing (jetAudio option) or in Car / Driving Mode
+    DisposableEffect(playback.keepScreenOn, playback.isPlaying, showCarMode) {
+        view.keepScreenOn = showCarMode || (playback.keepScreenOn && playback.isPlaying)
         onDispose { view.keepScreenOn = false }
     }
 
@@ -99,6 +120,8 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
     var showSaveCustomPresetDialog by remember { mutableStateOf(false) }
     var tracksToAddToPlaylist by remember { mutableStateOf<List<AudioTrackItem>>(emptyList()) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
+    var showLibraryFilterDialog by remember { mutableStateOf(false) }
+    var m3uExportPlaylistName by remember { mutableStateOf<String?>(null) }
 
     val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -131,6 +154,88 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
         }
     }
 
+    val writeTagLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        val pending = pendingTagWrite
+        if (res.resultCode == Activity.RESULT_OK && pending != null) {
+            val (trk, vals) = pending
+            musicVm.updateTrackTags(trk, vals.first, vals.second, vals.third)
+        }
+        pendingTagWrite = null
+    }
+
+    fun saveTagsWithRealFileWrite(track: AudioTrackItem, t: String, a: String, al: String) {
+        musicVm.updateTrackTags(track, t, a, al) { status ->
+            if (status == TagWriteStatus.NEEDS_WRITE_PERMISSION && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    pendingTagWrite = track to Triple(t, a, al)
+                    val pi = MediaStore.createWriteRequest(context.contentResolver, listOf(track.uri))
+                    writeTagLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                } catch (_: Exception) {
+                    pendingTagWrite = null
+                }
+            }
+        }
+    }
+
+    val deleteAudioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        val target = pendingDeleteTrack
+        if (res.resultCode == Activity.RESULT_OK && target != null) {
+            musicVm.removeDeletedTrack(target)
+        }
+        pendingDeleteTrack = null
+    }
+
+    fun requestSafeDelete(track: AudioTrackItem) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                pendingDeleteTrack = track
+                val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(track.uri))
+                deleteAudioLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+            } else {
+                val rows = context.contentResolver.delete(track.uri, null, null)
+                if (rows > 0) musicVm.removeDeletedTrack(track)
+            }
+        } catch (_: Exception) {
+            pendingDeleteTrack = null
+        }
+    }
+
+    fun shareAudioTrack(track: AudioTrackItem) {
+        try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = track.mimeType.ifBlank { "audio/*" }
+                putExtra(Intent.EXTRA_STREAM, track.uri)
+                putExtra(Intent.EXTRA_SUBJECT, "${track.artist} - ${track.title}")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(send, "Share Audio"))
+        } catch (_: Exception) {
+        }
+    }
+
+    val exportM3uLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri ->
+        val plName = m3uExportPlaylistName
+        if (uri != null && plName != null) {
+            try {
+                val content = musicVm.exportPlaylistToM3u(plName)
+                context.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+            } catch (_: Exception) {}
+        }
+        m3uExportPlaylistName = null
+    }
+
+    val importM3uLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                if (!raw.isNullOrBlank()) {
+                    val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Imported M3U"
+                    musicVm.importM3uPlaylist(name, raw)
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         LazyRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -139,8 +244,9 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
             items(
                 listOf(
                     0 to "🎧 Player",
+                    4 to "🔀 Random Play",
                     1 to "🎛️ EQ & DSP",
-                    2 to "📚 Library (${library.size})",
+                    2 to "📚 Library (${visibleLibrary.size})",
                     3 to "🎶 Queues & Lyrics"
                 )
             ) { (idx, title) ->
@@ -165,17 +271,23 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
                 onOpenTagInfo = { showTagInfoDialog = true },
                 onOpenLibrary = { subTab = 2 },
                 onPickFiles = { pickAudioLauncher.launch(arrayOf("audio/*")) },
-                onAddToPlaylist = { playback.currentTrack?.let { tracksToAddToPlaylist = listOf(it) } }
+                onAddToPlaylist = { playback.currentTrack?.let { tracksToAddToPlaylist = listOf(it) } },
+                activeReplayGainDb = activeReplayGainDb,
+                onOpenCarMode = { showCarMode = true }
             )
             1 -> EqualizerDspTab(
                 dsp = dsp,
                 customPresets = customPresets,
                 hasCurrentTrack = playback.currentTrack != null,
+                activeOutputRoute = activeOutputRoute,
+                autoEqByRoute = autoEqByRoute,
+                autoPlayOnConnect = autoPlayOnConnect,
+                activeReplayGainDb = activeReplayGainDb,
                 musicVm = musicVm,
                 onOpenSaveCustom = { showSaveCustomPresetDialog = true }
             )
             2 -> MusicLibraryTab(
-                library = library,
+                library = visibleLibrary,
                 sortOrder = sortOrder,
                 sortAsc = sortAsc,
                 hasAudioPerm = hasPerm,
@@ -195,7 +307,10 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
                     subTab = 0
                 },
                 onAddTracksToPlaylist = { tracksToAddToPlaylist = it },
-                onCreatePlaylist = { showNewPlaylistDialog = true }
+                onCreatePlaylist = { showNewPlaylistDialog = true },
+                onOpenFilterDialog = { showLibraryFilterDialog = true },
+                onExportM3u = { plName -> m3uExportPlaylistName = plName; exportM3uLauncher.launch("${plName}.m3u") },
+                onImportM3u = { importM3uLauncher.launch(arrayOf("*/*")) }
             )
             3 -> LyricsAndQueueTab(
                 playback = playback,
@@ -204,6 +319,15 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
                 musicVm = musicVm,
                 onImportLrc = { pickLrcLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
                 onEditLyrics = { showLyricsEditor = true }
+            )
+            4 -> RandomPlayTab(
+                library = visibleLibrary,
+                favorites = favorites,
+                playCounts = playCounts,
+                queue = queue,
+                playback = playback,
+                musicVm = musicVm,
+                onJumpToPlayer = { subTab = 0 }
             )
         }
     }
@@ -300,8 +424,29 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
                         Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text("Format: ${t.formatBadge} (${t.mimeType})", style = MaterialTheme.typography.labelSmall)
-                                Text("Bitrate: ${t.bitrateKbps} kbps • Size: $mb MB", style = MaterialTheme.typography.labelSmall)
+                                Text("Bitrate: ${t.bitrateKbps} kbps • Sample Rate: ${if (t.sampleRateHz > 0) "${t.sampleRateHz} Hz" else "Auto"} • Size: $mb MB", style = MaterialTheme.typography.labelSmall)
+                                activeReplayGainDb?.let { rg ->
+                                    Text("ReplayGain Tag: ${String.format("%+.2f dB", rg)}", style = MaterialTheme.typography.labelSmall, color = TealNeon)
+                                }
                                 Text("Folder: ${t.folderPath}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = { shareAudioTrack(t) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("📤 Share", fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    showTagInfoDialog = false
+                                    requestSafeDelete(t)
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseAlert)
+                            ) {
+                                Text("🗑 Delete", fontSize = 11.sp)
                             }
                         }
                     }
@@ -310,13 +455,137 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
             confirmButton = {
                 if (t != null) {
                     Button(onClick = {
-                        musicVm.updateTrackTags(t, editTitle, editArtist, editAlbum)
+                        saveTagsWithRealFileWrite(t, editTitle, editArtist, editAlbum)
                         showTagInfoDialog = false
                     }) { Text("Save Tags") }
                 }
             },
             dismissButton = { TextButton(onClick = { showTagInfoDialog = false }) { Text("Close") } }
         )
+    }
+
+    // Car / Driving Mode Full-Screen OLED Safe UI
+    if (showCarMode) {
+        val carTrack = playback.currentTrack
+        val isCarFav = carTrack?.uri?.toString()?.let { favorites.contains(it) } == true
+        Dialog(
+            onDismissRequest = { showCarMode = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Color.Black
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("🚗 DRIVING MODE", color = TealNeon, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                            FilledTonalButton(onClick = { showCarMode = false }) {
+                                Text("✕ Exit", fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(210.dp)
+                                    .clip(RoundedCornerShape(28.dp))
+                                    .background(Color(0xFF14181F)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val bmp = playback.currentAlbumArt
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Album Art",
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.Album, null, tint = TealNeon, modifier = Modifier.size(84.dp))
+                                }
+                            }
+                            Text(
+                                text = carTrack?.title ?: "No Track Playing",
+                                color = Color.White,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = carTrack?.artist ?: "Zurvan Sonic Ultra",
+                                color = Color(0xFFB0BEC5),
+                                fontSize = 16.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilledTonalIconButton(
+                                onClick = { musicVm.prevTrack() },
+                                modifier = Modifier.size(74.dp)
+                            ) {
+                                Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(42.dp))
+                            }
+                            FilledIconButton(
+                                onClick = { musicVm.togglePlayPause() },
+                                modifier = Modifier.size(96.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(containerColor = TealDeep, contentColor = Color.White)
+                            ) {
+                                Icon(
+                                    if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    "Play/Pause",
+                                    Modifier.size(54.dp)
+                                )
+                            }
+                            FilledTonalIconButton(
+                                onClick = { musicVm.nextTrack() },
+                                modifier = Modifier.size(74.dp)
+                            ) {
+                                Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(42.dp))
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            FilledTonalButton(
+                                onClick = { carTrack?.let { musicVm.toggleFavorite(it) } },
+                                modifier = Modifier.height(54.dp).weight(1f)
+                            ) {
+                                Text(if (isCarFav) "❤️ Favorited" else "🤍 Favorite", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            FilledTonalButton(
+                                onClick = { musicVm.toggleShuffle() },
+                                modifier = Modifier.height(54.dp).weight(1f)
+                            ) {
+                                Text(if (playback.shuffleEnabled) "🔀 Shuffle ON" else "🔀 Shuffle OFF", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Save Custom EQ Preset Dialog
@@ -389,6 +658,45 @@ private fun MusicScreenContent(musicVm: MusicViewModel) {
         )
     }
 
+    if (showLibraryFilterDialog) {
+        val allFolders = remember(library) { musicVm.allLibraryFolders() }
+        AlertDialog(
+            onDismissRequest = { showLibraryFilterDialog = false },
+            title = { Text("🛡️ Library Filter & Folder Blacklist") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Hide short clips (voice notes / ringtones):", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "Off", 15 to "15s", 30 to "30s", 60 to "60s").forEach { (sec, lbl) ->
+                            FilterChip(
+                                selected = minDurationSec == sec,
+                                onClick = { musicVm.setMinDurationSec(sec) },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    HorizontalDivider()
+                    Text("Mute / Blacklist folders (checked = hidden):", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    if (allFolders.isEmpty()) {
+                        Text("No folders scanned yet.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        allFolders.forEach { folder ->
+                            val isBlocked = blacklistedFolders.contains(folder)
+                            Row(
+                                Modifier.fillMaxWidth().clickable { musicVm.toggleFolderBlacklist(folder) },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = isBlocked, onCheckedChange = { musicVm.toggleFolderBlacklist(folder) })
+                                Text("📁 $folder", fontSize = 12.sp, color = if (isBlocked) RoseAlert else MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLibraryFilterDialog = false }) { Text("Done") } }
+        )
+    }
+
     if (showNewPlaylistDialog) {
         var plName by remember { mutableStateOf("") }
         AlertDialog(
@@ -418,7 +726,9 @@ private fun NowPlayingTab(
     onOpenTagInfo: () -> Unit,
     onOpenLibrary: () -> Unit,
     onPickFiles: () -> Unit,
-    onAddToPlaylist: () -> Unit
+    onAddToPlaylist: () -> Unit,
+    activeReplayGainDb: Float? = null,
+    onOpenCarMode: () -> Unit = {}
 ) {
     val track = playback.currentTrack
     val dur = playback.durationMs.coerceAtLeast(1L)
@@ -432,13 +742,19 @@ private fun NowPlayingTab(
         contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
     ) {
         item {
+            val accentColor = remember(playback.currentAlbumArt) {
+                playback.currentAlbumArt?.let { extractDominantColor(it) } ?: TealDeep
+            }
             Card(
                 shape = RoundedCornerShape(28.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    Modifier.fillMaxWidth().padding(18.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.30f), Color.Transparent)))
+                        .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -570,7 +886,8 @@ private fun NowPlayingTab(
                     Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("🎛️ ${if (dsp.masterEnabled) JetAudioPresets.all32[dsp.presetIndex].name else "DSP Off"}", style = MaterialTheme.typography.labelSmall, color = TealNeon, fontWeight = FontWeight.Bold)
-                            Text("Speed ${(dsp.speed * 100).roundToInt()}% • Pitch ${if (dsp.pitchSemitones >= 0) "+" else ""}${dsp.pitchSemitones}", style = MaterialTheme.typography.labelSmall)
+                            val rgTxt = if (dsp.replayGainEnabled && activeReplayGainDb != null) " • RG ${String.format("%+.1fdB", activeReplayGainDb)}" else ""
+                            Text("Speed ${(dsp.speed * 100).roundToInt()}% • Pitch ${if (dsp.pitchSemitones >= 0) "+" else ""}${dsp.pitchSemitones}$rgTxt", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -593,6 +910,7 @@ private fun NowPlayingTab(
                 item { FilterChip(selected = playback.shakeToNext, onClick = { musicVm.setShakeToNext(!playback.shakeToNext) }, label = { Text("📳 Shake=Next", fontSize = 11.sp) }) }
                 item { FilterChip(selected = playback.keepScreenOn, onClick = { musicVm.setKeepScreenOn(!playback.keepScreenOn) }, label = { Text("☀️ Keep On", fontSize = 11.sp) }) }
                 item { AssistChip(onClick = onAddToPlaylist, label = { Text("📂 Playlist", fontSize = 11.sp) }) }
+                item { AssistChip(onClick = onOpenCarMode, label = { Text("🚗 Car Mode", fontSize = 11.sp) }) }
                 item { AssistChip(onClick = onOpenTagInfo, label = { Text("🏷️ Tags & Info", fontSize = 11.sp) }) }
             }
         }
@@ -628,6 +946,10 @@ private fun EqualizerDspTab(
     dsp: MusicDspState,
     customPresets: Map<String, List<Float>>,
     hasCurrentTrack: Boolean,
+    activeOutputRoute: AudioOutputRoute,
+    autoEqByRoute: Boolean,
+    autoPlayOnConnect: Boolean,
+    activeReplayGainDb: Float?,
     musicVm: MusicViewModel,
     onOpenSaveCustom: () -> Unit
 ) {
@@ -636,6 +958,44 @@ private fun EqualizerDspTab(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
     ) {
+        item {
+            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("🎧 Auto-EQ by Audio Output", style = MaterialTheme.typography.titleMedium)
+                            Text("Active Output: ${activeOutputRoute.label}", fontSize = 11.sp, color = TealNeon, fontWeight = FontWeight.Bold)
+                        }
+                        Switch(checked = autoEqByRoute, onCheckedChange = { musicVm.setAutoEqByRoute(it) })
+                    }
+                    FilledTonalButton(onClick = { musicVm.bindCurrentPresetToActiveRoute() }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Bind Current Preset to ${activeOutputRoute.label}", fontSize = 11.sp)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("🔌 Auto-Play on Bluetooth / Headset", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Resume playback when headphones or car audio connects", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = autoPlayOnConnect, onCheckedChange = { musicVm.setAutoPlayOnConnect(it) })
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            val rgSub = activeReplayGainDb?.let { "Active track tag: ${String.format("%+.2f dB", it)}" } ?: "Normalize volume across loud & quiet tracks"
+                            Text("⚖️ ReplayGain Normalization", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text(rgSub, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = dsp.replayGainEnabled, onCheckedChange = { musicVm.setReplayGainEnabled(it) })
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("⏩ Skip Silence (Podcasts & Gaps)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Automatically fast-forward dead air in speech & tracks", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = dsp.skipSilence, onCheckedChange = { musicVm.setSkipSilence(it) })
+                    }
+                }
+            }
+        }
         item {
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -809,11 +1169,15 @@ private fun MusicLibraryTab(
     onPickDirectFiles: () -> Unit,
     onPlayTrack: (AudioTrackItem, List<AudioTrackItem>) -> Unit,
     onAddTracksToPlaylist: (List<AudioTrackItem>) -> Unit,
-    onCreatePlaylist: () -> Unit
+    onCreatePlaylist: () -> Unit,
+    onOpenFilterDialog: () -> Unit,
+    onExportM3u: (String) -> Unit,
+    onImportM3u: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     var category by remember { mutableIntStateOf(0) } // 0=Songs, 1=Folders, 2=Albums, 3=Artists, 4=Playlists, 5=MostPlayed, 6=Recent, 7=Favs
     var selectedGroup by remember { mutableStateOf<String?>(null) }
+    var currentFolderPrefix by remember { mutableStateOf("") }
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -826,8 +1190,14 @@ private fun MusicLibraryTab(
         musicVm.sortedTracks(filtered)
     }
 
+    val listState = rememberLazyListState()
+    val listScope = rememberCoroutineScope()
+    val azLetters = remember { listOf("#") + ('A'..'Z').map { it.toString() } }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        state = listState,
+        modifier = Modifier.fillMaxSize().padding(start = 16.dp, end = if (category == 0 && selectedGroup == null && baseList.size >= 8) 30.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
     ) {
@@ -865,6 +1235,10 @@ private fun MusicLibraryTab(
                     selected = multiSelectMode,
                     onClick = { multiSelectMode = !multiSelectMode; if (!multiSelectMode) selectedUris = emptySet() },
                     label = { Text("☑️ Select", fontSize = 11.sp) }
+                )
+                AssistChip(
+                    onClick = onOpenFilterDialog,
+                    label = { Text("🛡️ Filters", fontSize = 11.sp) }
                 )
                 IconButton(onClick = onRequestPermissionOrScan, enabled = !isScanning) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Library", tint = TealNeon)
@@ -924,7 +1298,9 @@ private fun MusicLibraryTab(
                         4 to "📂 Playlists",
                         5 to "🔥 Most Played",
                         6 to "🕒 Recent",
-                        7 to "❤️ Favorites"
+                        7 to "❤️ Favorites",
+                        8 to "🆕 Newest",
+                        9 to "✨ Never Played"
                     )
                 ) { (idx, lbl) ->
                     FilterChip(selected = category == idx, onClick = { category = idx; selectedGroup = null }, label = { Text(lbl, fontSize = 11.sp) })
@@ -939,7 +1315,7 @@ private fun MusicLibraryTab(
         }
 
         when {
-            category == 0 || category == 5 || category == 6 || category == 7 || selectedGroup != null -> {
+            category == 0 || category == 5 || category == 6 || category == 7 || category == 8 || category == 9 || selectedGroup != null -> {
                 val tracksToShow = when {
                     selectedGroup != null && category == 1 -> baseList.filter { it.folderName == selectedGroup }
                     selectedGroup != null && category == 2 -> baseList.filter { it.album == selectedGroup }
@@ -951,6 +1327,8 @@ private fun MusicLibraryTab(
                     category == 5 -> library.filter { (playCounts[it.uri.toString()] ?: 0) > 0 }.sortedByDescending { playCounts[it.uri.toString()] ?: 0 }
                     category == 6 -> recentlyPlayed.mapNotNull { u -> library.find { it.uri.toString() == u } }
                     category == 7 -> baseList.filter { favorites.contains(it.uri.toString()) }
+                    category == 8 -> library.sortedByDescending { it.dateAddedSec }.take(40)
+                    category == 9 -> library.filter { (playCounts[it.uri.toString()] ?: 0) == 0 }
                     else -> baseList
                 }
                 if (tracksToShow.isEmpty()) {
@@ -1006,9 +1384,80 @@ private fun MusicLibraryTab(
                 }
             }
             category == 1 -> {
-                val folders = baseList.groupBy { it.folderName }.entries.sortedBy { it.key }
-                items(folders, key = { it.key }) { (folder, list) ->
-                    GroupRowCard("📁 $folder", "${list.size} tracks") { selectedGroup = folder }
+                val normPrefix = currentFolderPrefix.trim('/')
+                val matchingTracks = if (normPrefix.isEmpty()) baseList else baseList.filter { tr ->
+                    val p = tr.folderPath.trim('/').ifBlank { tr.folderName }
+                    p == normPrefix || p.startsWith("$normPrefix/")
+                }
+                val directTracks = matchingTracks.filter { tr ->
+                    val p = tr.folderPath.trim('/').ifBlank { tr.folderName }
+                    p == normPrefix
+                }
+                val childFolders = matchingTracks.mapNotNull { tr ->
+                    val p = tr.folderPath.trim('/').ifBlank { tr.folderName }
+                    if (normPrefix.isEmpty()) {
+                        p.substringBefore('/').takeIf { it.isNotBlank() }?.let { seg -> seg to tr }
+                    } else if (p.startsWith("$normPrefix/")) {
+                        val rem = p.removePrefix("$normPrefix/")
+                        rem.substringBefore('/').takeIf { it.isNotBlank() }?.let { seg -> "$normPrefix/$seg" to tr }
+                    } else null
+                }.groupBy({ it.first }, { it.second }).entries.sortedBy { it.key.lowercase() }
+
+                if (normPrefix.isNotEmpty()) {
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("📂 /$normPrefix", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TealNeon, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${matchingTracks.size} tracks in subtree", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            currentFolderPrefix = if (normPrefix.contains('/')) normPrefix.substringBeforeLast('/') else ""
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) { Text("⬆️ Up", fontSize = 11.sp) }
+                                    Button(
+                                        onClick = { musicVm.playShuffledMix(matchingTracks, normPrefix.substringAfterLast('/')) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) { Text("🔀 Shuffle", fontSize = 11.sp) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                items(childFolders, key = { "dir_${it.key}" }) { (fullPath, list) ->
+                    val label = fullPath.substringAfterLast('/')
+                    GroupRowCard("📁 $label", "${list.size} tracks • /$fullPath") { currentFolderPrefix = fullPath }
+                }
+
+                if (directTracks.isNotEmpty()) {
+                    items(directTracks, key = { "ftrack_${it.uri}" }) { t ->
+                        val active = t.uri.toString() == currentTrackUri
+                        Card(
+                            onClick = { onPlayTrack(t, directTracks) },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = if (active) TealDeep.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface)
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TrackCoverThumbnail(uri = t.uri, isActive = active)
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(t.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (active) TealNeon else MaterialTheme.colorScheme.onSurface)
+                                    Text("${t.artist} • ${formatDurationMs(t.durationMs)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                }
+                                IconButton(onClick = { musicVm.playNextInQueue(t) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Rounded.QueuePlayNext, "Play Next", Modifier.size(18.dp), tint = AmberWarm)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             category == 2 -> {
@@ -1024,7 +1473,12 @@ private fun MusicLibraryTab(
                 }
             }
             category == 4 -> {
-                item { OutlinedButton(onClick = onCreatePlaylist, modifier = Modifier.fillMaxWidth()) { Text("+ New Playlist") } }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = onCreatePlaylist, modifier = Modifier.weight(1f)) { Text("+ New Playlist", fontSize = 11.sp) }
+                        FilledTonalButton(onClick = onImportM3u, modifier = Modifier.weight(1f)) { Text("📥 Import .m3u", fontSize = 11.sp) }
+                    }
+                }
                 items(playlists.entries.toList(), key = { it.key }) { (name, uris) ->
                     Card(onClick = { selectedGroup = name }, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1032,9 +1486,46 @@ private fun MusicLibraryTab(
                                 Text("📂 $name", fontWeight = FontWeight.Bold)
                                 Text("${uris.size} tracks", style = MaterialTheme.typography.labelSmall, color = TealNeon)
                             }
+                            IconButton(onClick = { onExportM3u(name) }) { Icon(Icons.Rounded.IosShare, "Export M3U", tint = TealNeon) }
                             IconButton(onClick = { musicVm.deletePlaylist(name) }) { Icon(Icons.Rounded.DeleteOutline, null, tint = RoseAlert) }
                         }
                     }
+                }
+            }
+        }
+    }
+
+        if (category == 0 && selectedGroup == null && baseList.size >= 8) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 3.dp, top = 72.dp, bottom = 96.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))
+                    .padding(vertical = 4.dp, horizontal = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceEvenly
+            ) {
+                azLetters.forEach { letter ->
+                    Text(
+                        text = letter,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TealNeon,
+                        modifier = Modifier
+                            .clickable {
+                                val targetIdx = if (letter == "#") {
+                                    0
+                                } else {
+                                    baseList.indexOfFirst { it.title.trimStart().uppercase().startsWith(letter) }
+                                }
+                                if (targetIdx >= 0) {
+                                    val headerOffset = (if (!hasAudioPerm) 1 else 0) + 4
+                                    listScope.launch { listState.animateScrollToItem(headerOffset + targetIdx) }
+                                }
+                            }
+                            .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                    )
                 }
             }
         }
@@ -1112,7 +1603,12 @@ private fun LyricsAndQueueTab(
                                     line.text,
                                     style = if (isCurrent) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
                                     fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.Normal,
-                                    color = if (isCurrent) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (isCurrent) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = line.timeMs >= 0L) { musicVm.seekTo(line.timeMs) }
+                                        .padding(vertical = 2.dp, horizontal = 4.dp)
                                 )
                             }
                         }
@@ -1190,6 +1686,223 @@ private fun TrackCoverThumbnail(uri: Uri, isActive: Boolean, sizeDp: Int = 48) {
                 tint = if (isActive) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp)
             )
+        }
+    }
+}
+
+private fun extractDominantColor(bitmap: Bitmap): Color {
+    return try {
+        val scaled = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
+        var rSum = 0L; var gSum = 0L; var bSum = 0L; var count = 0L
+        for (x in 0 until scaled.width) {
+            for (y in 0 until scaled.height) {
+                val px = scaled.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                val brightness = (r + g + b) / 3
+                if (brightness in 35..225) {
+                    rSum += r; gSum += g; bSum += b; count++
+                }
+            }
+        }
+        if (count == 0L) TealDeep
+        else Color((rSum / count).toInt(), (gSum / count).toInt(), (bSum / count).toInt())
+    } catch (_: Exception) {
+        TealDeep
+    }
+}
+
+
+@Composable
+private fun RandomPlayTab(
+    library: List<AudioTrackItem>,
+    favorites: Set<String>,
+    playCounts: Map<String, Int>,
+    queue: List<AudioTrackItem>,
+    playback: MusicPlaybackState,
+    musicVm: MusicViewModel,
+    onJumpToPlayer: () -> Unit
+) {
+    val favTracks = remember(library, favorites) { library.filter { favorites.contains(it.uri.toString()) } }
+    val unplayedTracks = remember(library, playCounts) { library.filter { (playCounts[it.uri.toString()] ?: 0) == 0 } }
+    val newestTracks = remember(library) { library.sortedByDescending { it.dateAddedSec }.take(40) }
+    val longTracks = remember(library) { library.filter { it.durationMs >= 10L * 60_000L } }
+    val folders = remember(library) { library.groupBy { it.folderName }.entries.sortedByDescending { it.value.size }.take(12) }
+    val artists = remember(library) { library.groupBy { it.artist }.entries.sortedByDescending { it.value.size }.take(12) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
+    ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(26.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(TealDeep.copy(alpha = 0.45f), Color.Transparent)
+                            )
+                        )
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(Icons.Rounded.Shuffle, null, tint = TealNeon, modifier = Modifier.size(44.dp))
+                    Text("Random Play Studio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        "Instantly shuffle all ${library.size} tracks in your library with true Fisher-Yates randomization.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        onClick = {
+                            musicVm.playShuffledMix(library, "All Music")
+                            onJumpToPlayer()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(54.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = TealDeep, contentColor = Color.White)
+                    ) {
+                        Icon(Icons.Rounded.Shuffle, null, Modifier.size(22.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Play All Music Randomly (${library.size})", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                    if (queue.size >= 2) {
+                        FilledTonalButton(
+                            onClick = { musicVm.reshuffleActiveQueue() },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("🎲 Re-Shuffle Current Queue (${queue.size} tracks)", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("✨ Smart Random Mixes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Card(
+                        onClick = { musicVm.playShuffledMix(favTracks, "Favorites"); onJumpToPlayer() },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("❤️ Favorites Mix", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("${favTracks.size} tracks", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Card(
+                        onClick = { musicVm.playShuffledMix(unplayedTracks, "Discovery"); onJumpToPlayer() },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("✨ Never Played", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("${unplayedTracks.size} tracks", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Card(
+                        onClick = { musicVm.playShuffledMix(newestTracks, "Newest"); onJumpToPlayer() },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("🆕 Newest Mix", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("${newestTracks.size} tracks", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Card(
+                        onClick = { musicVm.playShuffledMix(longTracks, "Long & Podcasts"); onJumpToPlayer() },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("🎙️ Long / Podcasts", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("${longTracks.size} tracks", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (folders.isNotEmpty()) {
+            item {
+                Text("📁 Shuffle by Folder", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(folders, key = { "rf_${it.key}" }) { (folder, list) ->
+                        AssistChip(
+                            onClick = { musicVm.playShuffledMix(list, folder); onJumpToPlayer() },
+                            label = { Text("🔀 $folder (${list.size})", fontSize = 11.sp) }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (artists.isNotEmpty()) {
+            item {
+                Text("🎤 Shuffle by Artist", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(artists, key = { "ra_${it.key}" }) { (artist, list) ->
+                        AssistChip(
+                            onClick = { musicVm.playShuffledMix(list, artist); onJumpToPlayer() },
+                            label = { Text("🔀 $artist (${list.size})", fontSize = 11.sp) }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (queue.isNotEmpty()) {
+            item {
+                Text("⏭️ Up Next in Active Queue", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            val curIdx = queue.indexOfFirst { it.uri == playback.currentTrack?.uri }.coerceAtLeast(0)
+            val preview = queue.drop(curIdx).take(8)
+            items(preview, key = { "rp_${it.uri}" }) { t ->
+                val isCur = t.uri == playback.currentTrack?.uri
+                Card(
+                    onClick = {
+                        val idx = queue.indexOf(t)
+                        if (idx >= 0) musicVm.playQueue(queue, idx)
+                        onJumpToPlayer()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (isCur) TealDeep.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface)
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TrackCoverThumbnail(uri = t.uri, isActive = isCur, sizeDp = 40)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(t.title, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (isCur) TealNeon else MaterialTheme.colorScheme.onSurface)
+                            Text(t.artist, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                        Text(formatDurationMs(t.durationMs), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
     }
 }

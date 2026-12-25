@@ -3,6 +3,7 @@ package ir.zamansaz.pro.video
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -203,6 +204,21 @@ object VideoLibraryScanner {
     fun loadThumbnail(context: Context, uri: Uri, durationMs: Long = 0L): Bitmap? {
         val key = "${uri}_mid"
         thumbCache.get(key)?.let { return it }
+
+        // Persistent Disk Thumbnail Cache (instant library scrolling after cold restarts)
+        val cacheDir = File(context.cacheDir, "zurvan_video_thumbs")
+        val diskFile = File(cacheDir, "${key.hashCode()}.jpg")
+        if (diskFile.exists() && diskFile.length() > 64L) {
+            try {
+                val fromDisk = BitmapFactory.decodeFile(diskFile.absolutePath)
+                if (fromDisk != null) {
+                    thumbCache.put(key, fromDisk)
+                    return fromDisk
+                }
+            } catch (_: Exception) {
+            }
+        }
+
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(context, uri)
@@ -223,6 +239,13 @@ object VideoLibraryScanner {
             if (frame != null) {
                 val cropped = centerCrop16x9(frame, 280, 158)
                 thumbCache.put(key, cropped)
+                try {
+                    if (!cacheDir.exists()) cacheDir.mkdirs()
+                    diskFile.outputStream().use { out ->
+                        cropped.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                    }
+                } catch (_: Exception) {
+                }
                 cropped
             } else null
         } catch (_: Exception) {

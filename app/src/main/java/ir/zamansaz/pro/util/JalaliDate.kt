@@ -99,6 +99,28 @@ object JalaliDate {
         else -> if (isLeapJalali(jy)) 30 else 29
     }
 
+    /** Returns 0 for Saturday (شنبه) ... 6 for Friday (جمعه) for any JalaliDay */
+    fun dayOfWeekIndex(day: JalaliDay): Int {
+        val (gy, gm, gd) = jalaliToGregorian(day.year, day.month, day.day)
+        val cal = Calendar.getInstance().apply { set(gy, gm - 1, gd) }
+        return when (cal.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.SATURDAY -> 0
+            Calendar.SUNDAY -> 1
+            Calendar.MONDAY -> 2
+            Calendar.TUESDAY -> 3
+            Calendar.WEDNESDAY -> 4
+            Calendar.THURSDAY -> 5
+            else -> 6
+        }
+    }
+
+    /** Returns the 7 JalaliDays of the Persian week (Saturday..Friday) containing [day] */
+    fun persianWeekOf(day: JalaliDay): List<JalaliDay> {
+        val dow = dayOfWeekIndex(day)
+        val saturday = addDays(day, -dow)
+        return List(7) { offset -> addDays(saturday, offset) }
+    }
+
     /** Returns 0 for Saturday (شنبه) ... 6 for Friday (جمعه) */
     fun firstDayOfMonthOffset(jy: Int, jm: Int): Int {
         val (gy, gm, gd) = jalaliToGregorian(jy, jm, 1)

@@ -36,6 +36,7 @@ import ir.zamansaz.pro.service.FocusSoundMode
 import ir.zamansaz.pro.ui.theme.*
 import ir.zamansaz.pro.util.JalaliDate
 import ir.zamansaz.pro.util.SecularIranCalendar
+import ir.zamansaz.pro.util.SystemHealthHelper
 import ir.zamansaz.pro.viewmodel.FocusMode
 import ir.zamansaz.pro.viewmodel.FranklinVirtues
 import ir.zamansaz.pro.viewmodel.PlannerViewModel
@@ -1048,7 +1049,11 @@ fun AnalyticsAndSettingsScreen(
     val kptLogs by vm.kptRetros.collectAsState()
     val tasks by vm.tasks.collectAsState()
     val wellbeing by vm.wellbeing.collectAsState()
+    val projects by vm.projects.collectAsState()
+    val autoBackups by vm.autoBackups.collectAsState()
     val dark by vm.darkTheme.collectAsState()
+    var healthRefreshTick by remember { mutableIntStateOf(0) }
+    val health = remember(healthRefreshTick) { SystemHealthHelper.check(context) }
     val dynamic by vm.dynamicColor.collectAsState()
     val biometric by vm.biometricEnabled.collectAsState()
     val chrono by vm.chronotype.collectAsState()
@@ -1073,6 +1078,119 @@ fun AnalyticsAndSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp)
     ) {
+        // ═══ WEEKLY REVIEW DASHBOARD (7-Day Completion, Estimation Bias, Stalled Projects) ═══
+        item {
+            val today = remember { JalaliDate.today() }
+            val last7Keys = remember(today) { (0..6).map { JalaliDate.addDays(today, -it).key() }.toSet() }
+            val weekTasks = tasks.filter { !it.isInbox && it.scheduledDateJalali in last7Keys }
+            val weekDone = weekTasks.count { it.completed }
+            val weekPct = if (weekTasks.isNotEmpty()) (weekDone * 100) / weekTasks.size else 0
+
+            val measured = tasks.filter { it.completed && it.actualMinutes > 0 && it.estMinutes > 0 }
+            val biasInsight = if (measured.isNotEmpty()) {
+                val estSum = measured.sumOf { it.estMinutes }.coerceAtLeast(1)
+                val actSum = measured.sumOf { it.actualMinutes }
+                val diffPct = ((actSum - estSum) * 100) / estSum
+                when {
+                    diffPct > 15 -> "⚠️ تخمین‌هایت حدود ${JalaliDate.toPersianDigits(diffPct)}٪ کمتر از زمان واقعی است؛ زمان کارها را بیشتر در نظر بگیر."
+                    diffPct < -15 -> "✨ معمولاً ${JalaliDate.toPersianDigits(-diffPct)}٪ سریع‌تر از تخمینت کارها را تمام می‌کنی."
+                    else -> "✅ دقت تخمین زمانت عالی است (خطای کمتر از ۱۵٪)."
+                }
+            } else "با اجرای تایمر تمرکز روی کارها، سوگیری تخمین زمانت خودکار محاسبه می‌شود."
+
+            val sevenDaysAgoMs = System.currentTimeMillis() - 7L * 24L * 3600L * 1000L
+            val stalledProjects = projects.filter { proj ->
+                val pTasks = tasks.filter { it.projectId == proj.id }
+                pTasks.any { !it.completed } && pTasks.maxOfOrNull { it.createdAt }?.let { it < sevenDaysAgoMs } == true
+            }
+
+            Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("📊 گزارش بازبینی ۷ روز اخیر", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${JalaliDate.toPersianDigits(weekPct)}٪ تکمیل",
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (weekPct >= 70) EmeraldOk else AmberWarm,
+                            fontSize = 13.sp
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { (weekPct / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                        color = if (weekPct >= 70) EmeraldOk else TealNeon
+                    )
+                    Text(
+                        "انجام‌شده در هفته: ${JalaliDate.toPersianDigits(weekDone)} از ${JalaliDate.toPersianDigits(weekTasks.size)} کار",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(biasInsight, style = MaterialTheme.typography.bodySmall, color = TealNeon)
+                    if (stalledProjects.isNotEmpty()) {
+                        Surface(shape = RoundedCornerShape(12.dp), color = AmberWarm.copy(alpha = 0.14f), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("⏳ پروژه‌های راکد (بیش از ۷ روز بدون حرکت):", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = AmberWarm)
+                                stalledProjects.forEach { sp ->
+                                    Text("• ${sp.name}", fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ═══ ANDROID OEM RELIABILITY HEALTH CHECK & 7-DAY AUTO-ROTATING LOCAL BACKUP ═══
+        item {
+            Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("🛡️ سلامت یادآورها (شیائومی/سامسونگ)", style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { healthRefreshTick++ }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                            Text("بررسی مجدد", fontSize = 11.sp)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (health.notificationsEnabled) "✅ مجوز اعلان (Notification) فعال است" else "❌ مجوز اعلان غیرفعال است", fontSize = 12.sp)
+                        if (!health.notificationsEnabled) {
+                            TextButton(onClick = { SystemHealthHelper.openNotificationSettings(context) }) { Text("فعال‌سازی", fontSize = 11.sp) }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (health.exactAlarmAllowed) "✅ آلارم دقیق (Exact Alarm) مجاز است" else "⚠️ آلارم دقیق محدود شده است", fontSize = 12.sp)
+                        if (!health.exactAlarmAllowed) {
+                            TextButton(onClick = { SystemHealthHelper.openExactAlarmSettings(context) }) { Text("تنظیم", fontSize = 11.sp) }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (health.batteryUnrestricted) "✅ استثنای باتری (بدون توقف پس‌زمینه) فعال است" else "⚠️ بهینه‌سازی باتری ممکن است یادآور را به تاخیر بیندازد", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        if (!health.batteryUnrestricted) {
+                            TextButton(onClick = { SystemHealthHelper.requestBatteryOptimizationExemption(context) }) { Text("رفع محدودیت", fontSize = 11.sp) }
+                        }
+                    }
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("💾 بکاپ خودکار ۷ روزه (حافظه گوشی)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        FilledTonalButton(onClick = { vm.triggerManualLocalSnapshot() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                            Text("بکاپ همین الان", fontSize = 10.sp)
+                        }
+                    }
+                    if (autoBackups.isEmpty()) {
+                        Text("بکاپ خودکار روزانه با ثبت اولین کار به صورت خودکار ساخته می‌شود.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        autoBackups.take(5).forEach { snap ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("📄 ${JalaliDate.toPersianDigits(snap.fileName)} (${JalaliDate.toPersianDigits(snap.sizeKb.toInt())} KB)", fontSize = 11.sp)
+                                TextButton(onClick = { vm.restoreAutoBackup(snap.filePath) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                    Text("بازیابی", fontSize = 11.sp, color = TealNeon)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Digital Wellbeing Telemetry (Android UsageStatsManager)
         item {
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {

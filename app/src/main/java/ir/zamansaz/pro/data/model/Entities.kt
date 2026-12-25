@@ -18,9 +18,20 @@ enum class Chronotype(
 enum class RecurrenceType(val code: String, val label: String) {
     NONE("NONE", "بدون تکرار"),
     DAILY("DAILY", "روزانه"),
+    WEEKDAYS("WEEKDAYS", "روزهای کاری (شنبه تا چهارشنبه)"),
     WEEKLY("WEEKLY", "هفتگی"),
-    MONTHLY("MONTHLY", "ماهانه"),
+    MONTHLY("MONTHLY", "ماهانه (روز ثابت شمسی)"),
+    AFTER_3_DAYS("AFTER_3", "هر ۳ روز پس از انجام"),
+    AFTER_7_DAYS("AFTER_7", "هر ۷ روز پس از انجام"),
     SPACED("SPACED", "مرور با فاصله (۱-۳-۷-۱۴-۳۰)")
+}
+
+enum class LifeArea(val code: String, val label: String, val emoji: String) {
+    WORK("WORK", "کار و حرفه", "💼"),
+    LEARNING("LEARNING", "یادگیری و مهارت", "📚"),
+    PERSONAL("PERSONAL", "شخصی و زندگی", "🌿"),
+    HEALTH("HEALTH", "سلامت و ورزش", "⚡"),
+    FINANCE("FINANCE", "مالی و سرمایه‌گذاری", "💎")
 }
 
 data class SubtaskItem(val title: String, val done: Boolean)
@@ -40,25 +51,60 @@ fun parseSubtasks(raw: String): List<SubtaskItem> {
 fun encodeSubtasks(items: List<SubtaskItem>): String =
     items.joinToString("\n") { "${it.title.replace("|", " ")}|${if (it.done) "1" else "0"}" }
 
+fun parseTags(raw: String): List<String> =
+    raw.split(" ", ",", "،")
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .map { if (it.startsWith("#")) it else "#$it" }
+        .distinct()
+
+@Entity(tableName = "projects")
+data class ProjectEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val area: String = "WORK",
+    val notes: String = "",
+    val archived: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "task_templates")
+data class TaskTemplateEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val category: String = "deep",
+    val estMinutes: Int = 45,
+    val subtasksRaw: String = "",
+    val tags: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 @Entity(tableName = "tasks")
 data class TaskEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
-    val quadrant: String = "q2",            // q1, q2, q3, q4
-    val category: String = "deep",          // deep, learn, shallow, personal
+    val quadrant: String = "q2",
+    val category: String = "deep",
     val estMinutes: Int = 60,
     val actualMinutes: Int = 0,
     val isMIT: Boolean = false,
-    val inProgress: Boolean = false,        // Kanban WIP Limit (max 3)
+    val inProgress: Boolean = false,
     val completed: Boolean = false,
-    val microStep: String = "",             // گام ۲ دقیقه‌ای ضداهمال‌کاری
-    val ifThen: String = "",                // قصد اجرایی (Gollwitzer)
-    val temptationBundle: String = "",      // پیوند وسوسه (Katy Milkman)
-    val scheduledDateJalali: String = "",   // YYYY-MM-DD شمسی
-    val scheduledStart: String = "",        // HH:mm
-    val recurrenceRule: String = "NONE",    // NONE, DAILY, WEEKLY, MONTHLY, SPACED
-    val srStage: Int = 0,                   // مرحله مرور با فاصله (Cepeda et al. 2006)
-    val subtasksRaw: String = "",           // ریزگام‌های تیک‌خوردنی (Cognitive Offloading)
+    val microStep: String = "",
+    val ifThen: String = "",
+    val temptationBundle: String = "",
+    val scheduledDateJalali: String = "",
+    val scheduledStart: String = "",
+    val recurrenceRule: String = "NONE",
+    val srStage: Int = 0,
+    val subtasksRaw: String = "",
+    val projectId: Long? = null,
+    val isInbox: Boolean = false,
+    val notes: String = "",
+    val reminderEnabled: Boolean = false,
+    val tags: String = "",                  // #بیرون #تلفنی #۵دقیقه‌ای
+    val reminderLeadMinutes: Int = 0,       // 0=سر وقت، 15=۱۵ دقیقه قبل، 60=۱ ساعت قبل
+    val sortOrder: Int = 0,                 // Manual reorder position
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -66,17 +112,12 @@ data class TaskEntity(
 data class OkrGoalEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
-    val goalType: String = "LEARNING",      // LEARNING or PERFORMANCE
+    val goalType: String = "LEARNING",
     val currentValue: Int = 0,
     val targetValue: Int = 10,
     val unit: String = "واحد"
 )
 
-/**
- * 5/25 Two-List Method ("Avoid-At-All-Cost" List):
- * Stores tempting but secondary goals (items 6..25) explicitly locked away
- * so they do not steal focus from the Top 5 priorities.
- */
 @Entity(tableName = "avoid_items")
 data class AvoidItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

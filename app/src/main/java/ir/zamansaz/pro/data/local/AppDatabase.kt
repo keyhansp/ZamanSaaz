@@ -2,13 +2,45 @@ package ir.zamansaz.pro.data.local
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import ir.zamansaz.pro.data.model.*
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface PlannerDao {
-    @Query("SELECT * FROM tasks ORDER BY completed ASC, isMIT DESC, id DESC")
+    @Query("SELECT * FROM projects WHERE archived = 0 ORDER BY id DESC")
+    fun observeProjects(): Flow<List<ProjectEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProject(project: ProjectEntity): Long
+
+    @Delete
+    suspend fun deleteProject(project: ProjectEntity)
+
+    @Query("SELECT * FROM task_templates ORDER BY id DESC")
+    fun observeTemplates(): Flow<List<TaskTemplateEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTemplate(template: TaskTemplateEntity): Long
+
+    @Delete
+    suspend fun deleteTemplate(template: TaskTemplateEntity)
+
+    @Query("SELECT * FROM tasks ORDER BY completed ASC, sortOrder ASC, isMIT DESC, id DESC")
     fun observeTasks(): Flow<List<TaskEntity>>
+
+    @Query("SELECT * FROM tasks WHERE completed = 0 AND reminderEnabled = 1 AND scheduledStart != ''")
+    suspend fun getActiveReminderTasks(): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE completed = 0 AND isInbox = 0 AND (scheduledDateJalali = :todayKey OR scheduledDateJalali = '') ORDER BY sortOrder ASC, isMIT DESC, scheduledStart ASC LIMIT 6")
+    suspend fun getTodayWidgetTasks(todayKey: String): List<TaskEntity>
+
+    @Query("UPDATE tasks SET completed = 1, inProgress = 0 WHERE id = :taskId")
+    suspend fun markTaskCompletedById(taskId: Long)
+
+    @Query("UPDATE tasks SET actualMinutes = actualMinutes + :minutes WHERE id = :taskId")
+    suspend fun addActualMinutes(taskId: Long, minutes: Int)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTask(task: TaskEntity): Long
@@ -91,7 +123,8 @@ interface PlannerDao {
     @Insert
     suspend fun insertShutdownLog(log: ShutdownLogEntity)
 
-    // Full clean slate wipe
+    @Query("DELETE FROM projects") suspend fun clearProjects()
+    @Query("DELETE FROM task_templates") suspend fun clearTemplates()
     @Query("DELETE FROM tasks") suspend fun clearTasks()
     @Query("DELETE FROM okr_goals") suspend fun clearOkrGoals()
     @Query("DELETE FROM avoid_items") suspend fun clearAvoidItems()
@@ -106,6 +139,8 @@ interface PlannerDao {
 
 @Database(
     entities = [
+        ProjectEntity::class,
+        TaskTemplateEntity::class,
         TaskEntity::class,
         OkrGoalEntity::class,
         AvoidItemEntity::class,
@@ -117,7 +152,7 @@ interface PlannerDao {
         DistractionEntity::class,
         ShutdownLogEntity::class
     ],
-    version = 6,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -126,13 +161,64 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile private var INSTANCE: AppDatabase? = null
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS projects (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        area TEXT NOT NULL,
+                        notes TEXT NOT NULL,
+                        archived INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("ALTER TABLE tasks ADD COLUMN projectId INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN isInbox INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN reminderEnabled INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN reminderLeadMinutes INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN sortOrder INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS task_templates (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        estMinutes INTEGER NOT NULL,
+                        subtasksRaw TEXT NOT NULL,
+                        tags TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "zamansaz_pro_v7_legends.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

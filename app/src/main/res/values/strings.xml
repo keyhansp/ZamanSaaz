@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Zurvan</string>
     <string name="widget_description">نمایش تاریخ شمسی و قورباغه‌های امروز روی صفحه اصلی</string>
+    <string name="music_widget_description">Zurvan Music Player controls on home screen</string>
 </resources>

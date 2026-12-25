@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
@@ -29,24 +31,52 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.ZamanSazPro">
 
+        <!-- Android Auto Media App Descriptor -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Share-to-Zurvan: Send text/links from Telegram, Chrome, SMS straight into Inbox -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- Open Audio Files Directly in Zurvan Sonic Ultra from File Managers / Telegram -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
         </activity>
 
-        <!-- Fullscreen PotPlayer/MX-Class Cinema Video Player with Picture-in-Picture -->
+        <!-- Fullscreen PotPlayer/MX-Class Cinema Video Player with Picture-in-Picture & External Video Open -->
         <activity
             android:name=".video.VideoPlayerActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden"
-            android:exported="false"
+            android:exported="true"
             android:launchMode="singleTask"
             android:supportsPictureInPicture="true"
-            android:theme="@style/Theme.ZamanSazPro" />
+            android:theme="@style/Theme.ZamanSazPro">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
 
         <!-- Foreground Service for Live Focus Timer Notification -->
         <service
@@ -63,6 +93,7 @@
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
 
@@ -70,7 +101,7 @@
         <service
             android:name=".service.QuickCaptureTileService"
             android:exported="true"
-            android:icon="@drawable/ic_launcher_foreground"
+            android:icon="@drawable/ic_launcher_foreground_img"
             android:label="ثبت سریع Zurvan"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
@@ -83,6 +114,16 @@
             android:name=".service.TaskReminderReceiver"
             android:exported="false" />
 
+        <!-- Auto-Reschedule Exact Reminders after Device Reboot or App Update -->
+        <receiver
+            android:name=".service.BootRescheduleReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Jetpack Glance Home Screen Widget -->
         <receiver
             android:name=".widget.ZamanSazWidgetReceiver"
@@ -93,6 +134,18 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/zamansaz_widget_info" />
+        </receiver>
+
+        <!-- Jetpack Glance Home Screen Music Player Widget -->
+        <receiver
+            android:name=".widget.ZurvanMusicWidgetReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/zurvan_music_widget_info" />
         </receiver>
     </application>
 </manifest>

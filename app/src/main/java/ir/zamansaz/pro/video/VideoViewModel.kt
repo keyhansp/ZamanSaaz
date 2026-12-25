@@ -39,6 +39,11 @@ class VideoViewModel(application: Application) : AndroidViewModel(application) {
     private val _resumePositions = MutableStateFlow<Map<String, Long>>(emptyMap())
     val resumePositions: StateFlow<Map<String, Long>> = _resumePositions.asStateFlow()
 
+    private val _blacklistedFolders = MutableStateFlow<Set<String>>(
+        prefs.getStringSet("v_blacklist_folders", emptySet())?.toSet() ?: emptySet()
+    )
+    val blacklistedFolders: StateFlow<Set<String>> = _blacklistedFolders.asStateFlow()
+
     private var videoObserver: ContentObserver? = null
 
     init {
@@ -139,6 +144,32 @@ class VideoViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadSortOrder(): VideoSortOrder {
         val ord = prefs.getInt("v_sort_order", 0).coerceIn(0, VideoSortOrder.entries.lastIndex)
         return VideoSortOrder.entries[ord]
+    }
+
+    fun allVideoFolders(): List<String> = _videos.value.map { it.folderName }.distinct().sorted()
+
+    fun toggleFolderBlacklist(folderName: String) {
+        val next = _blacklistedFolders.value.toMutableSet()
+        if (!next.add(folderName)) next.remove(folderName)
+        _blacklistedFolders.value = next
+        prefs.edit().putStringSet("v_blacklist_folders", next).apply()
+    }
+
+    fun filteredVideos(raw: List<VideoItem>): List<VideoItem> {
+        val blocked = _blacklistedFolders.value
+        if (blocked.isEmpty()) return raw
+        return raw.filterNot { blocked.contains(it.folderName) }
+    }
+
+    fun removeDeletedVideo(video: VideoItem) {
+        val uriStr = video.uri.toString()
+        val updated = _videos.value.filterNot { it.uri.toString() == uriStr }
+        _videos.value = updated
+        prefs.edit().remove("pos_${uriStr.hashCode()}").apply()
+        refreshResumePositions()
+        viewModelScope.launch(Dispatchers.IO) {
+            VideoLibraryScanner.saveCache(getApplication(), updated)
+        }
     }
 
     override fun onCleared() {

@@ -12,6 +12,11 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.audiofx.Visualizer
+import java.io.File
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -27,6 +32,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import ir.zamansaz.pro.widget.ZurvanMusicWidget
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +49,12 @@ import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+enum class AudioOutputRoute(val code: String, val label: String) {
+    SPEAKER("SPEAKER", "🔊 Phone Speaker"),
+    WIRED("WIRED", "🎧 Wired Headphones"),
+    BLUETOOTH("BLUETOOTH", "🔵 Bluetooth Audio")
+}
 
 data class MusicDspState(
     val masterEnabled: Boolean = true,
@@ -61,7 +73,9 @@ data class MusicDspState(
     val speed: Float = 1.0f,          // 0.5f..2.0f
     val pitchSemitones: Int = 0,      // -12..+12
     val crossfadeSec: Int = 0,        // 0..10
-    val skipIntervalSec: Int = 10     // 5, 10, 15, 30
+    val skipIntervalSec: Int = 10,    // 5, 10, 15, 30
+    val skipSilence: Boolean = false,
+    val replayGainEnabled: Boolean = true
 )
 
 data class MusicPlaybackState(
@@ -146,6 +160,38 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
     private val _toastMsg = MutableStateFlow<String?>(null)
     val toastMsg: StateFlow<String?> = _toastMsg.asStateFlow()
 
+    // ═══ Sonic Ultra v2: Folder Blacklist, Min Duration, Auto-EQ per Output Route, Real FFT Visualizer & Resume ═══
+    private val _blacklistedFolders = MutableStateFlow<Set<String>>(
+        prefs.getStringSet("blacklisted_folders", emptySet())?.toSet() ?: emptySet()
+    )
+    val blacklistedFolders: StateFlow<Set<String>> = _blacklistedFolders.asStateFlow()
+
+    private val _minDurationSec = MutableStateFlow(prefs.getInt("min_duration_sec", 30))
+    val minDurationSec: StateFlow<Int> = _minDurationSec.asStateFlow()
+
+    private val _activeOutputRoute = MutableStateFlow(AudioOutputRoute.SPEAKER)
+    val activeOutputRoute: StateFlow<AudioOutputRoute> = _activeOutputRoute.asStateFlow()
+
+    private val _autoEqByRoute = MutableStateFlow(prefs.getBoolean("auto_eq_by_route", true))
+    val autoEqByRoute: StateFlow<Boolean> = _autoEqByRoute.asStateFlow()
+
+    private val _routeEqPresets = MutableStateFlow<Map<String, Int>>(loadRouteEqPresets())
+    val routeEqPresets: StateFlow<Map<String, Int>> = _routeEqPresets.asStateFlow()
+
+    private val audioManager = application.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var hardwareVisualizer: Visualizer? = null
+    private var crossfadeDeck: ExoPlayer? = null
+    @Volatile private var crossfadeActive: Boolean = false
+    private var crossfadeJob: Job? = null
+    private val _autoPlayOnConnect = MutableStateFlow(prefs.getBoolean("auto_play_connect", false))
+    val autoPlayOnConnect: StateFlow<Boolean> = _autoPlayOnConnect.asStateFlow()
+
+    private val _activeReplayGainDb = MutableStateFlow<Float?>(null)
+    val activeReplayGainDb: StateFlow<Float?> = _activeReplayGainDb.asStateFlow()
+    @Volatile private var liveFftBars: List<Float>? = null
+    private var sessionRestored = false
+
     private var tickerJob: Job? = null
     private var sleepJob: Job? = null
     private var fadeJob: Job? = null
@@ -156,6 +202,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         restoreSavedDsp()
         loadCachedAndAutoSyncLibrary()
         registerMediaStoreAutoObserver()
+        registerAudioOutputObserver()
         startPositionAndVisualizerLoop()
     }
 
@@ -172,7 +219,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch {
             val cached = withContext(Dispatchers.IO) { MusicLibraryScanner.loadCache(getApplication()) }
             if (cached.isNotEmpty()) {
-                _library.value = applyTagOverrides(cached)
+                val restoredLib = applyTagOverrides(cached)
+                _library.value = restoredLib
+                restorePlaybackSessionIfNeeded(restoredLib)
             }
             if (hasAudioPermission()) {
                 scanLibrary(silent = cached.isNotEmpty())
@@ -205,6 +254,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         // CRITICAL FIX: Always use the SINGLE shared ExoPlayer from MusicPlaybackService!
         val player = MusicPlaybackService.getOrCreatePlayer(app)
         player.repeatMode = Player.REPEAT_MODE_ALL
+        applySkipSilenceToPlayer(player, _dsp.value.skipSilence)
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _playback.value = _playback.value.copy(isPlaying = isPlaying)
@@ -213,10 +263,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
                     if (sid > 0) dspEngine.attachToSession(sid)
                     bindMediaSessionService()
                 }
+                refreshMusicWidget()
             }
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                if (audioSessionId > 0) dspEngine.attachToSession(audioSessionId)
+                if (audioSessionId > 0) {
+                    dspEngine.attachToSession(audioSessionId)
+                    attachHardwareVisualizer(audioSessionId)
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -277,6 +331,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         )
         loadSavedLyricsFor(track)
         loadBookmarksFor(track)
+        if (track.durationMs >= 15L * 60_000L) {
+            val savedPos = prefs.getLong("podcast_pos_${key.hashCode()}", 0L)
+            if (savedPos in 5_000L until (track.durationMs - 10_000L)) {
+                exoPlayer?.seekTo(savedPos)
+                _toastMsg.value = "⏩ Resumed podcast at ${savedPos / 60_000L}:${((savedPos / 1000L) % 60L).toString().padStart(2, '0')}"
+            }
+        }
+        savePlaybackSession()
+        refreshMusicWidget()
+        viewModelScope.launch {
+            val rgDb = withContext(Dispatchers.IO) {
+                MusicLibraryScanner.readReplayGainDb(getApplication(), track.uri)
+            }
+            _activeReplayGainDb.value = rgDb
+            applyReplayGainVolume()
+        }
 
         viewModelScope.launch {
             val bmp = withContext(Dispatchers.IO) {
@@ -316,6 +386,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
             val directFiles = _library.value.filter { it.folderName == "Direct Files" }
             val merged = applyTagOverrides((scanned + directFiles).distinctBy { it.uri.toString() })
             _library.value = merged
+            restorePlaybackSessionIfNeeded(merged)
             withContext(Dispatchers.IO) { MusicLibraryScanner.saveCache(getApplication(), merged) }
             _isScanning.value = false
             if (!silent) {
@@ -661,8 +732,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         persistBookmarks(track, list)
     }
 
-    // In-App Tag Editor (Title / Artist / Album persistent override)
-    fun updateTrackTags(track: AudioTrackItem, newTitle: String, newArtist: String, newAlbum: String) {
+    // Real File-Level ID3v2.3 Tag Writer + Persistent Override
+    fun updateTrackTags(
+        track: AudioTrackItem,
+        newTitle: String,
+        newArtist: String,
+        newAlbum: String,
+        onStatus: (TagWriteStatus) -> Unit = {}
+    ) {
         val key = track.uri.toString()
         val t = newTitle.ifBlank { track.title }.trim()
         val a = newArtist.ifBlank { track.artist }.trim()
@@ -677,9 +754,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         _queue.value = _queue.value.map { if (it.uri == track.uri) updated else it }
         if (_playback.value.currentTrack?.uri == track.uri) {
             _playback.value = _playback.value.copy(currentTrack = updated)
+            refreshMusicWidget()
         }
-        viewModelScope.launch(Dispatchers.IO) { MusicLibraryScanner.saveCache(getApplication(), _library.value) }
-        _toastMsg.value = "🏷️ Track tags saved"
+        viewModelScope.launch(Dispatchers.IO) {
+            MusicLibraryScanner.saveCache(getApplication(), _library.value)
+            val status = AudioTagWriter.writeTagsToFile(getApplication(), track, t, a, al)
+            withContext(Dispatchers.Main) {
+                _toastMsg.value = when (status) {
+                    TagWriteStatus.WRITTEN_TO_FILE -> "🏷️ Tags written directly to audio file"
+                    TagWriteStatus.NEEDS_WRITE_PERMISSION -> "🔐 Grant file edit permission to write ID3 tag"
+                    TagWriteStatus.SAVED_APP_ONLY -> "🏷️ Track tags saved in Zurvan"
+                }
+                onStatus(status)
+            }
+        }
     }
 
     private fun applyTagOverrides(list: List<AudioTrackItem>): List<AudioTrackItem> = list.map { t ->
@@ -811,8 +899,37 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     private fun loadSavedLyricsFor(track: AudioTrackItem) {
-        val raw = prefs.getString("lrc_${track.uri.toString().hashCode()}", "") ?: ""
-        _lyrics.value = LrcParser.parse(raw)
+        val saved = prefs.getString("lrc_${track.uri.toString().hashCode()}", "") ?: ""
+        if (saved.isNotBlank()) {
+            _lyrics.value = LrcParser.parse(saved)
+            return
+        }
+        viewModelScope.launch {
+            val autoLrc = withContext(Dispatchers.IO) {
+                try {
+                    if (track.folderPath.isNotBlank()) {
+                        val dir = File(track.folderPath)
+                        if (dir.exists() && dir.isDirectory) {
+                            val cleanTitle = track.title.substringBeforeLast('.')
+                            val candidates = listOf(
+                                File(dir, "$cleanTitle.lrc"),
+                                File(dir, "${track.title}.lrc"),
+                                File(dir, "${track.artist} - $cleanTitle.lrc")
+                            )
+                            candidates.firstOrNull { it.exists() && it.canRead() }?.readText(Charsets.UTF_8)
+                        } else null
+                    } else null
+                } catch (_: Exception) { null }
+            }
+            val finalLyrics = if (!autoLrc.isNullOrBlank()) {
+                autoLrc
+            } else {
+                withContext(Dispatchers.IO) {
+                    MusicLibraryScanner.extractEmbeddedLyrics(getApplication(), track.uri)
+                }
+            }
+            _lyrics.value = if (!finalLyrics.isNullOrBlank()) LrcParser.parse(finalLyrics) else emptyList()
+        }
     }
 
     private fun loadBookmarksFor(track: AudioTrackItem) {
@@ -876,16 +993,37 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
                         p.seekTo(st.pointAMs)
                     }
                     _playback.value = st.copy(positionMs = pos, durationMs = dur, isPlaying = p.isPlaying)
+                    val xfSec = _dsp.value.crossfadeSec
+                    if (p.isPlaying && xfSec > 0 && !crossfadeActive && st.pointAMs == null &&
+                        st.repeatMode != MusicRepeatMode.ONE && dur > (xfSec * 1000L + 4000L)
+                    ) {
+                        val remaining = dur - pos
+                        if (remaining in 400L..(xfSec * 1000L) && p.hasNextMediaItem()) {
+                            val nextIdx = p.nextMediaItemIndex
+                            val q = _queue.value
+                            if (nextIdx in q.indices) {
+                                triggerDualDeckCrossfade(p, q[nextIdx], nextIdx, remaining.coerceAtLeast(800L))
+                            }
+                        }
+                    }
 
                     if (p.isPlaying) {
-                        phase += 0.42
-                        val d = _dsp.value
-                        val bassBoostFactor = 1f + (d.xBass / 1500f)
-                        _visualizerBars.value = List(24) { i ->
-                            val eqIdx = (i * 19) / 23
-                            val eqFactor = ((d.bandGainsDb[eqIdx] + 12f) / 24f).coerceIn(0.25f, 1.35f)
-                            val wave = abs(sin(phase + i * 0.55) * 0.55 + sin(phase * 1.7 - i * 0.35) * 0.35)
-                            (0.14f + (wave.toFloat() * 0.78f * eqFactor * (if (i < 6) bassBoostFactor else 1f))).coerceIn(0.1f, 1f)
+                        val fft = liveFftBars
+                        if (fft != null && fft.size == 24) {
+                            _visualizerBars.value = fft
+                        } else {
+                            phase += 0.42
+                            val d = _dsp.value
+                            val bassBoostFactor = 1f + (d.xBass / 1500f)
+                            _visualizerBars.value = List(24) { i ->
+                                val eqIdx = (i * 19) / 23
+                                val eqFactor = ((d.bandGainsDb[eqIdx] + 12f) / 24f).coerceIn(0.25f, 1.35f)
+                                val wave = abs(sin(phase + i * 0.55) * 0.55 + sin(phase * 1.7 - i * 0.35) * 0.35)
+                                (0.14f + (wave.toFloat() * 0.78f * eqFactor * (if (i < 6) bassBoostFactor else 1f))).coerceIn(0.1f, 1f)
+                            }
+                        }
+                        if ((pos / 1000L) % 4L == 0L) {
+                            savePlaybackSession()
                         }
                     } else {
                         _visualizerBars.value = _visualizerBars.value.map { (it * 0.82f).coerceAtLeast(0.08f) }
@@ -985,6 +1123,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
             .putInt("dsp_pitch", d.pitchSemitones)
             .putInt("dsp_xfade", d.crossfadeSec)
             .putInt("dsp_skip", d.skipIntervalSec)
+            .putBoolean("dsp_skip_silence", d.skipSilence)
+            .putBoolean("dsp_replay_gain", d.replayGainEnabled)
             .apply()
     }
 
@@ -1009,7 +1149,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
             speed = prefs.getFloat("dsp_speed", 1.0f),
             pitchSemitones = prefs.getInt("dsp_pitch", 0),
             crossfadeSec = prefs.getInt("dsp_xfade", 0),
-            skipIntervalSec = prefs.getInt("dsp_skip", 10)
+            skipIntervalSec = prefs.getInt("dsp_skip", 10),
+            skipSilence = prefs.getBoolean("dsp_skip_silence", false),
+            replayGainEnabled = prefs.getBoolean("dsp_replay_gain", true)
         )
         _dsp.value = r
         dspEngine.setMasterEnabled(r.masterEnabled)
@@ -1027,10 +1169,424 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         applyPlaybackSpeedAndPitch()
     }
 
+    // ═══ Sonic Ultra v2 Methods: Blacklist, Min Duration, Auto-EQ by Route, M3U, Resume, Real FFT ═══
+    fun filteredLibrary(raw: List<AudioTrackItem>): List<AudioTrackItem> {
+        val blocked = _blacklistedFolders.value
+        val minMs = _minDurationSec.value * 1000L
+        return raw.filter { t ->
+            !blocked.contains(t.folderName) && (minMs <= 0L || t.durationMs >= minMs || t.folderName == "Direct Files")
+        }
+    }
+
+    fun allLibraryFolders(): List<String> = _library.value.map { it.folderName }.distinct().sorted()
+
+    fun toggleFolderBlacklist(folderName: String) {
+        val next = _blacklistedFolders.value.toMutableSet()
+        if (next.contains(folderName)) next.remove(folderName) else next.add(folderName)
+        _blacklistedFolders.value = next
+        prefs.edit().putStringSet("blacklisted_folders", next).apply()
+    }
+
+    fun setMinDurationSec(sec: Int) {
+        val safe = sec.coerceIn(0, 300)
+        _minDurationSec.value = safe
+        prefs.edit().putInt("min_duration_sec", safe).apply()
+    }
+
+    fun setAutoEqByRoute(enabled: Boolean) {
+        _autoEqByRoute.value = enabled
+        prefs.edit().putBoolean("auto_eq_by_route", enabled).apply()
+        if (enabled) applyRouteEqPresetIfConfigured(_activeOutputRoute.value)
+    }
+
+    fun bindCurrentPresetToActiveRoute() {
+        val route = _activeOutputRoute.value
+        val presetIdx = _dsp.value.presetIndex
+        val map = _routeEqPresets.value.toMutableMap()
+        map[route.code] = presetIdx
+        _routeEqPresets.value = map
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString("route_eq_presets", obj.toString()).apply()
+        _toastMsg.value = "🎛️ Bound '${JetAudioPresets.all32[presetIdx].name}' to ${route.label}"
+    }
+
+    private fun loadRouteEqPresets(): Map<String, Int> {
+        val raw = prefs.getString("route_eq_presets", null) ?: return mapOf(
+            AudioOutputRoute.SPEAKER.code to 24,
+            AudioOutputRoute.WIRED.code to 23,
+            AudioOutputRoute.BLUETOOTH.code to 6
+        )
+        return try {
+            val obj = JSONObject(raw)
+            val res = mutableMapOf<String, Int>()
+            obj.keys().forEach { k -> res[k] = obj.getInt(k) }
+            res
+        } catch (_: Exception) { emptyMap() }
+    }
+
+    private fun detectCurrentOutputRoute(): AudioOutputRoute {
+        val devices = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: return AudioOutputRoute.SPEAKER
+        if (devices.any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+            }) return AudioOutputRoute.BLUETOOTH
+        if (devices.any {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+            }) return AudioOutputRoute.WIRED
+        return AudioOutputRoute.SPEAKER
+    }
+
+    private fun applyRouteEqPresetIfConfigured(route: AudioOutputRoute) {
+        if (!_autoEqByRoute.value) return
+        val presetIdx = _routeEqPresets.value[route.code] ?: return
+        if (presetIdx in JetAudioPresets.all32.indices) {
+            applyEqPreset(presetIdx, silent = true)
+        }
+    }
+
+    private fun registerAudioOutputObserver() {
+        _activeOutputRoute.value = detectCurrentOutputRoute()
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                val prev = _activeOutputRoute.value
+                val next = detectCurrentOutputRoute()
+                if (next != prev) {
+                    _activeOutputRoute.value = next
+                    applyRouteEqPresetIfConfigured(next)
+                }
+                if (_autoPlayOnConnect.value &&
+                    (next == AudioOutputRoute.BLUETOOTH || next == AudioOutputRoute.WIRED) &&
+                    prev == AudioOutputRoute.SPEAKER &&
+                    !_playback.value.isPlaying
+                ) {
+                    val p = exoPlayer
+                    if (p != null && p.mediaItemCount > 0) {
+                        p.play()
+                        rampVolume(0.05f, currentTargetVolume(), 600L)
+                        _toastMsg.value = "🎧 Auto-resumed on ${next.label}"
+                    }
+                }
+            }
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                val next = detectCurrentOutputRoute()
+                if (next != _activeOutputRoute.value) {
+                    _activeOutputRoute.value = next
+                    applyRouteEqPresetIfConfigured(next)
+                }
+            }
+        }
+        audioDeviceCallback = cb
+        runCatching { audioManager?.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper())) }
+    }
+
+    private fun attachHardwareVisualizer(audioSessionId: Int) {
+        runCatching { hardwareVisualizer?.release() }
+        crossfadeJob?.cancel()
+        runCatching { crossfadeDeck?.release() }
+        crossfadeDeck = null
+        hardwareVisualizer = null
+        liveFftBars = null
+        if (audioSessionId <= 0) return
+        runCatching {
+            val vis = Visualizer(audioSessionId).apply {
+                captureSize = Visualizer.getCaptureSizeRange()[1].coerceAtMost(1024)
+                setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
+                    override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {}
+                    override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
+                        if (fft == null || fft.size < 48) return
+                        val bins = List(24) { i ->
+                            val idx = (i + 1) * 2
+                            if (idx + 1 < fft.size) {
+                                val r = fft[idx].toFloat()
+                                val im = fft[idx + 1].toFloat()
+                                val mag = sqrt(r * r + im * im) / 48f
+                                (0.10f + mag).coerceIn(0.10f, 1.0f)
+                            } else 0.10f
+                        }
+                        liveFftBars = bins
+                    }
+                }, Visualizer.getMaxCaptureRate() / 2, false, true)
+                enabled = true
+            }
+            hardwareVisualizer = vis
+        }
+    }
+
+    fun exportPlaylistToM3u(playlistName: String): String {
+        val uris = _playlists.value[playlistName].orEmpty()
+        val libMap = _library.value.associateBy { it.uri.toString() }
+        val sb = StringBuilder("#EXTM3U
+")
+        uris.forEach { u ->
+            val t = libMap[u]
+            if (t != null) {
+                val sec = (t.durationMs / 1000L).coerceAtLeast(0L)
+                sb.append("#EXTINF:$sec,${t.artist} - ${t.title}
+")
+                sb.append("${t.uri}
+")
+            } else {
+                sb.append("$u
+")
+            }
+        }
+        return sb.toString()
+    }
+
+    fun importM3uPlaylist(playlistName: String, rawM3u: String) {
+        val cleanName = playlistName.trim().removeSuffix(".m3u").removeSuffix(".m3u8").ifBlank { "Imported Playlist" }
+        val lib = _library.value
+        val matched = mutableListOf<String>()
+        rawM3u.lines().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("#") }.forEach { line ->
+            val byUri = lib.find { it.uri.toString() == line }
+            val byName = byUri ?: lib.find { line.endsWith(it.title, ignoreCase = true) || line.contains(it.title, ignoreCase = true) }
+            if (byName != null) matched.add(byName.uri.toString())
+        }
+        if (matched.isEmpty()) {
+            _toastMsg.value = "No matching tracks from library found in M3U"
+            return
+        }
+        val copy = _playlists.value.toMutableMap()
+        copy[cleanName] = matched.distinct()
+        _playlists.value = copy
+        persistPlaylists(copy)
+        _toastMsg.value = "📥 Imported '$cleanName' (${matched.distinct().size} tracks)"
+    }
+
+    private fun savePlaybackSession() {
+        val st = _playback.value
+        val cur = st.currentTrack ?: return
+        val q = _queue.value
+        val curIdx = q.indexOfFirst { it.uri == cur.uri }.coerceAtLeast(0)
+        val arr = JSONArray()
+        q.take(200).forEach { arr.put(it.uri.toString()) }
+        val ed = prefs.edit()
+            .putString("last_queue_uris", arr.toString())
+            .putInt("last_queue_index", curIdx)
+            .putLong("last_position_ms", st.positionMs)
+        if (cur.durationMs >= 15L * 60_000L) {
+            ed.putLong("podcast_pos_${cur.uri.toString().hashCode()}", st.positionMs)
+        }
+        ed.apply()
+    }
+
+    private fun restorePlaybackSessionIfNeeded(libraryList: List<AudioTrackItem>) {
+        if (sessionRestored || _playback.value.currentTrack != null || libraryList.isEmpty()) return
+        sessionRestored = true
+        val rawArr = prefs.getString("last_queue_uris", null) ?: return
+        val savedIdx = prefs.getInt("last_queue_index", 0)
+        val savedPos = prefs.getLong("last_position_ms", 0L)
+        try {
+            val arr = JSONArray(rawArr)
+            val libMap = libraryList.associateBy { it.uri.toString() }
+            val restoredQueue = mutableListOf<AudioTrackItem>()
+            for (i in 0 until arr.length()) {
+                libMap[arr.getString(i)]?.let { restoredQueue.add(it) }
+            }
+            if (restoredQueue.isEmpty()) return
+            val safeIdx = savedIdx.coerceIn(0, restoredQueue.lastIndex)
+            val slot = _playback.value.activeQueueSlot
+            multiQueues[slot] = restoredQueue.toMutableList()
+            multiQueueIndices[slot] = safeIdx
+            _queue.value = restoredQueue
+
+            val p = ensurePlayerReady()
+            if (p.mediaItemCount == 0) {
+                p.setMediaItems(restoredQueue.map { toMediaItem(it) }, safeIdx, savedPos.coerceAtLeast(0L))
+                p.prepare()
+                p.playWhenReady = false
+            }
+            val track = restoredQueue[safeIdx]
+            _playback.value = _playback.value.copy(
+                currentTrack = track,
+                positionMs = savedPos.coerceAtLeast(0L),
+                durationMs = track.durationMs,
+                isPlaying = p.isPlaying
+            )
+            loadSavedLyricsFor(track)
+            loadBookmarksFor(track)
+            viewModelScope.launch {
+                val bmp = withContext(Dispatchers.IO) { MusicLibraryScanner.loadAlbumArt(getApplication(), track.uri) }
+                _playback.value = _playback.value.copy(currentAlbumArt = bmp)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    // ═══ Sonic Ultra v3 (Audiophile): Skip Silence, ReplayGain, Auto-Play on Connect, Widget Sync & Safe Delete ═══
+    @OptIn(UnstableApi::class)
+    private fun applySkipSilenceToPlayer(player: ExoPlayer?, enabled: Boolean) {
+        try {
+            player?.skipSilenceEnabled = enabled
+        } catch (_: Exception) {
+        }
+    }
+
+    fun setSkipSilence(enabled: Boolean) {
+        _dsp.value = _dsp.value.copy(skipSilence = enabled)
+        applySkipSilenceToPlayer(exoPlayer, enabled)
+        saveDsp()
+        _toastMsg.value = if (enabled) "⏩ Skip Silence enabled" else "Skip Silence off"
+    }
+
+    fun setReplayGainEnabled(enabled: Boolean) {
+        _dsp.value = _dsp.value.copy(replayGainEnabled = enabled)
+        saveDsp()
+        applyReplayGainVolume()
+        _toastMsg.value = if (enabled) "⚖️ ReplayGain normalization enabled" else "ReplayGain off"
+    }
+
+    private fun currentTargetVolume(): Float {
+        if (!_dsp.value.replayGainEnabled) return 1f
+        val rgDb = _activeReplayGainDb.value ?: return 1f
+        val linear = Math.pow(10.0, (rgDb.coerceIn(-12f, 0f) / 20.0)).toFloat()
+        return linear.coerceIn(0.25f, 1f)
+    }
+
+    private fun applyReplayGainVolume() {
+        try {
+            exoPlayer?.volume = currentTargetVolume()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun setAutoPlayOnConnect(enabled: Boolean) {
+        _autoPlayOnConnect.value = enabled
+        prefs.edit().putBoolean("auto_play_connect", enabled).apply()
+        _toastMsg.value = if (enabled) "🎧 Auto-Play on Bluetooth/Headset enabled" else "Auto-Play on connect off"
+    }
+
+    private fun refreshMusicWidget() {
+        val st = _playback.value
+        val t = st.currentTrack
+        viewModelScope.launch(Dispatchers.IO) {
+            ZurvanMusicWidget.saveAndRefresh(
+                context = getApplication(),
+                title = t?.title ?: "Zurvan Sonic Ultra",
+                artist = t?.artist ?: "Tap to open Music Player",
+                isPlaying = st.isPlaying,
+                formatBadge = t?.formatBadge ?: ""
+            )
+        }
+    }
+
+    fun removeDeletedTrack(track: AudioTrackItem) {
+        val uriStr = track.uri.toString()
+        val updatedLib = _library.value.filterNot { it.uri.toString() == uriStr }
+        _library.value = updatedLib
+        viewModelScope.launch(Dispatchers.IO) {
+            MusicLibraryScanner.saveCache(getApplication(), updatedLib)
+        }
+        val curQueue = _queue.value.toMutableList()
+        val removedIdx = curQueue.indexOfFirst { it.uri.toString() == uriStr }
+        if (removedIdx >= 0) {
+            curQueue.removeAt(removedIdx)
+            _queue.value = curQueue
+            multiQueues[_playback.value.activeQueueSlot] = curQueue
+            try {
+                exoPlayer?.removeMediaItem(removedIdx)
+            } catch (_: Exception) {
+            }
+            if (curQueue.isEmpty()) {
+                _playback.value = _playback.value.copy(currentTrack = null, currentAlbumArt = null, isPlaying = false)
+            }
+        }
+        for (slot in multiQueues.indices) {
+            multiQueues[slot].removeAll { it.uri.toString() == uriStr }
+        }
+        refreshMusicWidget()
+        _toastMsg.value = "🗑 Deleted: ${track.title}"
+    }
+
+    // ═══ Sonic Ultra v4 (Master): True Dual-Deck Overlapping Crossfade & Dedicated Random Play ═══
+    private fun triggerDualDeckCrossfade(
+        primary: ExoPlayer,
+        nextTrack: AudioTrackItem,
+        nextIndex: Int,
+        durationMs: Long
+    ) {
+        if (crossfadeActive) return
+        crossfadeActive = true
+        crossfadeJob?.cancel()
+        crossfadeJob = viewModelScope.launch {
+            try {
+                val deck = crossfadeDeck ?: ExoPlayer.Builder(getApplication()).build().also { crossfadeDeck = it }
+                deck.setMediaItem(MediaItem.fromUri(nextTrack.uri))
+                deck.volume = 0f
+                deck.prepare()
+                deck.play()
+
+                val targetVol = currentTargetVolume()
+                val steps = 20
+                val stepMs = (durationMs / steps).coerceAtLeast(30L)
+                for (i in 1..steps) {
+                    if (!primary.isPlaying) break
+                    val frac = i / steps.toFloat()
+                    primary.volume = (targetVol * (1f - frac)).coerceIn(0f, 1f)
+                    deck.volume = (targetVol * frac).coerceIn(0f, 1f)
+                    delay(stepMs)
+                }
+
+                val handoffPos = deck.currentPosition.coerceAtLeast(0L)
+                deck.pause()
+                deck.clearMediaItems()
+                primary.seekTo(nextIndex, handoffPos)
+                primary.volume = currentTargetVolume()
+            } catch (_: Exception) {
+                try { primary.volume = currentTargetVolume() } catch (_: Exception) {}
+            } finally {
+                crossfadeActive = false
+            }
+        }
+    }
+
+    fun playShuffledMix(tracks: List<AudioTrackItem>, label: String = "All Music") {
+        val pool = tracks.ifEmpty { filteredLibrary(_library.value) }
+        if (pool.isEmpty()) {
+            _toastMsg.value = "No tracks available to shuffle"
+            return
+        }
+        val randomized = pool.shuffled()
+        val p = ensurePlayerReady()
+        p.shuffleModeEnabled = true
+        _playback.value = _playback.value.copy(shuffleEnabled = true)
+        playQueue(randomized, 0)
+        _toastMsg.value = "🔀 Random Play: ${randomized.size} tracks ($label)"
+    }
+
+    fun reshuffleActiveQueue() {
+        val cur = _playback.value.currentTrack
+        val q = _queue.value
+        if (q.size < 2) {
+            playShuffledMix(filteredLibrary(_library.value), "All Music")
+            return
+        }
+        val others = q.filterNot { it.uri == cur?.uri }.shuffled()
+        val newList = if (cur != null) listOf(cur) + others else others
+        _queue.value = newList
+        multiQueues[_playback.value.activeQueueSlot] = newList.toMutableList()
+        val p = exoPlayer ?: return
+        val curPos = p.currentPosition
+        val wasPlaying = p.isPlaying
+        p.setMediaItems(newList.map { buildMediaItem(it) }, 0, curPos)
+        p.prepare()
+        if (wasPlaying) p.play()
+        _toastMsg.value = "🎲 Queue re-shuffled (${newList.size} tracks)"
+    }
+
     override fun onCleared() {
+        savePlaybackSession()
         super.onCleared()
         tickerJob?.cancel(); sleepJob?.cancel(); fadeJob?.cancel()
         sensorManager?.unregisterListener(this)
+        audioDeviceCallback?.let { runCatching { audioManager?.unregisterAudioDeviceCallback(it) } }
+        runCatching { hardwareVisualizer?.release() }
         mediaStoreObserver?.let {
             try { getApplication<Application>().contentResolver.unregisterContentObserver(it) } catch (_: Exception) {}
         }

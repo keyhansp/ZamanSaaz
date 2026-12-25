@@ -11,6 +11,23 @@ import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.Image
+import android.util.TypedValue
+import android.graphics.Typeface
+import java.io.File
+import android.provider.OpenableColumns
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
@@ -87,11 +104,32 @@ class VideoPlayerActivity : ComponentActivity() {
     companion object {
         const val EXTRA_VIDEO_URI = "extra_video_uri"
         const val EXTRA_VIDEO_TITLE = "extra_video_title"
+        const val EXTRA_VIDEO_FOLDER = "extra_video_folder"
+        const val EXTRA_PLAYLIST_URIS = "extra_playlist_uris"
+        const val EXTRA_PLAYLIST_TITLES = "extra_playlist_titles"
+        const val EXTRA_PLAYLIST_FOLDERS = "extra_playlist_folders"
+        const val EXTRA_PLAYLIST_INDEX = "extra_playlist_index"
 
-        fun launch(context: Context, uri: Uri, title: String) {
+        fun launch(
+            context: Context,
+            uri: Uri,
+            title: String,
+            folderPath: String = "",
+            playlistUris: List<String> = emptyList(),
+            playlistTitles: List<String> = emptyList(),
+            playlistFolders: List<String> = emptyList(),
+            startIndex: Int = 0
+        ) {
             val intent = Intent(context, VideoPlayerActivity::class.java).apply {
                 putExtra(EXTRA_VIDEO_URI, uri.toString())
                 putExtra(EXTRA_VIDEO_TITLE, title)
+                putExtra(EXTRA_VIDEO_FOLDER, folderPath)
+                if (playlistUris.isNotEmpty()) {
+                    putStringArrayListExtra(EXTRA_PLAYLIST_URIS, ArrayList(playlistUris))
+                    putStringArrayListExtra(EXTRA_PLAYLIST_TITLES, ArrayList(playlistTitles))
+                    putStringArrayListExtra(EXTRA_PLAYLIST_FOLDERS, ArrayList(playlistFolders))
+                    putExtra(EXTRA_PLAYLIST_INDEX, startIndex)
+                }
             }
             context.startActivity(intent)
         }
@@ -99,6 +137,8 @@ class VideoPlayerActivity : ComponentActivity() {
 
     private var player: ExoPlayer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    @OptIn(UnstableApi::class)
+    private val audioDelayProcessor = AudioDelayProcessor()
     private var videoUriStr: String = ""
     private var bgAudioEnabled: Boolean = false
     private val inPipMode = mutableStateOf(false)
@@ -109,8 +149,16 @@ class VideoPlayerActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
 
-        videoUriStr = intent.getStringExtra(EXTRA_VIDEO_URI) ?: ""
-        val videoTitle = intent.getStringExtra(EXTRA_VIDEO_TITLE) ?: "Zurvan Cinema"
+        val viewData = if (intent.action == Intent.ACTION_VIEW) intent.data else null
+        videoUriStr = intent.getStringExtra(EXTRA_VIDEO_URI) ?: viewData?.toString() ?: ""
+        val videoTitle = intent.getStringExtra(EXTRA_VIDEO_TITLE) ?: run {
+            if (viewData != null) resolveDisplayName(viewData) else "Zurvan Cinema"
+        }
+        val videoFolder = intent.getStringExtra(EXTRA_VIDEO_FOLDER) ?: ""
+        val playlistUris = intent.getStringArrayListExtra(EXTRA_PLAYLIST_URIS)?.toList() ?: listOf(videoUriStr)
+        val playlistTitles = intent.getStringArrayListExtra(EXTRA_PLAYLIST_TITLES)?.toList() ?: listOf(videoTitle)
+        val playlistFolders = intent.getStringArrayListExtra(EXTRA_PLAYLIST_FOLDERS)?.toList() ?: listOf(videoFolder)
+        val startIndex = intent.getIntExtra(EXTRA_PLAYLIST_INDEX, 0).coerceIn(0, (playlistUris.size - 1).coerceAtLeast(0))
         if (videoUriStr.isBlank()) {
             finish()
             return
@@ -134,10 +182,17 @@ class VideoPlayerActivity : ComponentActivity() {
                     initialPlayer = exo,
                     videoUri = Uri.parse(videoUriStr),
                     title = videoTitle,
+                    folderPath = videoFolder,
+                    playlistUris = playlistUris,
+                    playlistTitles = playlistTitles,
+                    playlistFolders = playlistFolders,
+                    initialIndex = startIndex,
+                    onActiveUriChanged = { newUri -> videoUriStr = newUri },
                     isPip = inPipMode.value,
                     onBgAudioChanged = { bgAudioEnabled = it },
                     onRebuildDecoder = { preferSw -> rebuildPlayerWithDecoder(preferSw) },
                     onAudioBoostChange = { boostPct -> applyAudioBoost(boostPct) },
+                    onAudioDelayChange = { ms -> audioDelayProcessor.setDelayMs(ms) },
                     onEnterPip = { triggerPip() },
                     onToggleOrientation = { toggleOrientation() },
                     onClose = { saveCurrentPosition(); finish() }
@@ -147,10 +202,34 @@ class VideoPlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun resolveDisplayName(uri: Uri): String {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) return c.getString(idx)?.substringBeforeLast('.') ?: "Zurvan Cinema"
+                }
+            }
+        } catch (_: Exception) {}
+        return uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Zurvan Cinema"
+    }
+
     @OptIn(UnstableApi::class)
     private fun buildUniversalPlayer(preferSw: Boolean): ExoPlayer {
         // Universal All-Codec RenderersFactory (HW + Jellyfin FFmpeg SW for AC3/EAC3/DTS/TrueHD/FLAC/Opus/etc.)
-        val rf = DefaultRenderersFactory(this)
+        val rf = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(audioDelayProcessor))
+                    .build()
+            }
+        }
             .setExtensionRendererMode(
                 if (preferSw) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
@@ -290,10 +369,17 @@ private fun CinemaPlayerUi(
     initialPlayer: ExoPlayer,
     videoUri: Uri,
     title: String,
+    folderPath: String = "",
+    playlistUris: List<String> = listOf(videoUri.toString()),
+    playlistTitles: List<String> = listOf(title),
+    playlistFolders: List<String> = listOf(folderPath),
+    initialIndex: Int = 0,
+    onActiveUriChanged: (String) -> Unit = {},
     isPip: Boolean,
     onBgAudioChanged: (Boolean) -> Unit,
     onRebuildDecoder: (Boolean) -> ExoPlayer,
     onAudioBoostChange: (Int) -> Unit,
+    onAudioDelayChange: (Int) -> Unit = {},
     onEnterPip: () -> Unit,
     onToggleOrientation: () -> Unit,
     onClose: () -> Unit
@@ -334,9 +420,15 @@ private fun CinemaPlayerUi(
     var primarySubCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
     var secondarySubCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
     var subOffsetMs by remember { mutableLongStateOf(0L) }
-    var subFontSizeSp by remember { mutableFloatStateOf(18f) }
-    var subColorIdx by remember { mutableIntStateOf(0) } // 0=White, 1=Yellow, 2=TealNeon
+    var subFontSizeSp by remember { mutableFloatStateOf(prefs.getFloat("sub_size_sp", 20f)) }
+    var subColorIdx by remember { mutableIntStateOf(prefs.getInt("sub_color_idx", 0)) }
+    var subBgIdx by remember { mutableIntStateOf(prefs.getInt("sub_bg_idx", 0)) } // 0=Transparent, 1=Semi-Dark, 2=Deep Black, 3=Navy, 4=Charcoal
+    var subFontStyleIdx by remember { mutableIntStateOf(prefs.getInt("sub_font_idx", 0)) } // 0=PotPlayer Crisp, 1=Regular, 2=Serif, 3=Mono
     var subBottomPadDp by remember { mutableFloatStateOf(28f) }
+    var audioDelayMs by remember { mutableIntStateOf(0) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPosMs by remember { mutableLongStateOf(0L) }
+    var scrubPreviewBmp by remember { mutableStateOf<Bitmap?>(null) }
 
     // Scene Bookmarks
     var bookmarks by remember {
@@ -353,6 +445,92 @@ private fun CinemaPlayerUi(
                 }
             } catch (_: Exception) { emptyList() }
         )
+    }
+
+    // Series / Course Playlist State + Auto-Next + Sleep Timer
+    var currentIndex by remember { mutableIntStateOf(initialIndex) }
+    val activeVideoUri = remember(currentIndex, playlistUris) {
+        Uri.parse(playlistUris.getOrElse(currentIndex) { videoUri.toString() })
+    }
+    val activeTitle = remember(currentIndex, playlistTitles) {
+        playlistTitles.getOrElse(currentIndex) { title }
+    }
+    val activeFolderPath = remember(currentIndex, playlistFolders) {
+        playlistFolders.getOrElse(currentIndex) { folderPath }
+    }
+    var autoNextEnabled by remember { mutableStateOf(prefs.getBoolean("v_auto_next", true)) }
+    var sleepRemainingSec by remember { mutableIntStateOf(0) }
+    var stopAtEndOfVideo by remember { mutableStateOf(false) }
+    var showSleepDialog by remember { mutableStateOf(false) }
+    var lastEndedIndex by remember { mutableIntStateOf(-1) }
+
+    fun switchToEpisode(targetIdx: Int) {
+        if (targetIdx !in playlistUris.indices) return
+        // Save current episode resume position
+        val curPos = activePlayer.currentPosition
+        val curDur = activePlayer.duration
+        if (curDur > 10_000L && curPos > 3000L && curPos < curDur - 8000L) {
+            prefs.edit().putLong("pos_${activeVideoUri.toString().hashCode()}", curPos).apply()
+        }
+        val nextUriStr = playlistUris[targetIdx]
+        val nextTitle = playlistTitles.getOrElse(targetIdx) { "Episode ${targetIdx + 1}" }
+        currentIndex = targetIdx
+        lastEndedIndex = -1
+        onActiveUriChanged(nextUriStr)
+        pointA = null
+        pointB = null
+        primarySubCues = emptyList()
+        secondarySubCues = emptyList()
+        subOffsetMs = 0L
+
+        val savedNextPos = prefs.getLong("pos_${nextUriStr.hashCode()}", 0L)
+        activePlayer.setMediaItem(MediaItem.fromUri(Uri.parse(nextUriStr)))
+        activePlayer.prepare()
+        if (savedNextPos > 3000L) activePlayer.seekTo(savedNextPos)
+        activePlayer.playWhenReady = true
+        hudText = "🎬 ${targetIdx + 1}/${playlistUris.size}: $nextTitle"
+    }
+
+    // Auto-Load Sibling .srt / .vtt Subtitle alongside Video File
+    LaunchedEffect(activeVideoUri, activeFolderPath, activeTitle) {
+        if (activeFolderPath.isNotBlank() && primarySubCues.isEmpty()) {
+            val loaded = withContext(Dispatchers.IO) {
+                try {
+                    val dir = File(activeFolderPath)
+                    if (dir.exists() && dir.isDirectory) {
+                        val base = activeTitle.substringBeforeLast('.')
+                        val candidates = listOf(
+                            File(dir, "$base.srt"),
+                            File(dir, "$base.vtt"),
+                            File(dir, "$base.fa.srt"),
+                            File(dir, "$base.per.srt"),
+                            File(dir, "$base.en.srt")
+                        )
+                        val match = candidates.firstOrNull { it.exists() && it.canRead() }
+                        if (match != null) {
+                            match.name to SubtitleFileParser.parse(SubtitleFileParser.decodeBytesSmart(match.readBytes()))
+                        } else null
+                    } else null
+                } catch (_: Exception) { null }
+            }
+            if (loaded != null && loaded.second.isNotEmpty()) {
+                primarySubCues = loaded.second
+                hudText = "💬 Auto-loaded: ${loaded.first}"
+            }
+        }
+    }
+
+    // Video Sleep Timer 1-Second Ticker
+    LaunchedEffect(sleepRemainingSec, isPlaying) {
+        if (sleepRemainingSec > 0 && isPlaying) {
+            delay(1000L)
+            val next = sleepRemainingSec - 1
+            sleepRemainingSec = next
+            if (next == 0) {
+                activePlayer.pause()
+                hudText = "🌙 Sleep Timer paused video"
+            }
+        }
     }
 
     // Dialogs
@@ -406,6 +584,17 @@ private fun CinemaPlayerUi(
                     activePlayer.seekTo((activeCue.startMs + subOffsetMs).coerceAtLeast(0L))
                 }
             }
+
+            if (activePlayer.playbackState == Player.STATE_ENDED && lastEndedIndex != currentIndex) {
+                lastEndedIndex = currentIndex
+                if (stopAtEndOfVideo) {
+                    stopAtEndOfVideo = false
+                    activePlayer.pause()
+                    hudText = "🌙 Stopped at end of video"
+                } else if (autoNextEnabled && currentIndex + 1 < playlistUris.size) {
+                    switchToEpisode(currentIndex + 1)
+                }
+            }
         }
     }
 
@@ -414,6 +603,29 @@ private fun CinemaPlayerUi(
             delay(1400L)
             hudText = null
         }
+    }
+
+    // Debounced Seekbar Scene Thumbnail Preview (YouTube / VLC style)
+    LaunchedEffect(isScrubbing, scrubPosMs / 1000L, activeVideoUri) {
+        if (!isScrubbing) {
+            scrubPreviewBmp = null
+            return@LaunchedEffect
+        }
+        delay(90L)
+        val targetMs = scrubPosMs
+        val bmp = withContext(Dispatchers.IO) {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(context, activeVideoUri)
+                val frame = mmr.getFrameAtTime(targetMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                if (frame != null) Bitmap.createScaledBitmap(frame, 180, 102, true) else null
+            } catch (_: Exception) {
+                null
+            } finally {
+                try { mmr.release() } catch (_: Exception) {}
+            }
+        }
+        if (isScrubbing) scrubPreviewBmp = bmp
     }
 
     // Active subtitle text calculation (with live PotPlayer sync offset!)
@@ -426,9 +638,29 @@ private fun CinemaPlayerUi(
         secondarySubCues.find { adj in it.startMs..it.endMs }?.text
     }
     val subColor = when (subColorIdx) {
-        1 -> Color(0xFFFDE047)
-        2 -> TealNeon
+        1 -> Color(0xFFFDE047) // PotPlayer Yellow
+        2 -> Color(0xFF22D3EE) // Cyan
+        3 -> Color(0xFF4ADE80) // Mint Green
+        4 -> Color(0xFFFB923C) // Warm Orange
+        5 -> Color(0xFF60A5FA) // Sky Blue
         else -> Color.White
+    }
+    val subBgColor = when (subBgIdx) {
+        0 -> Color.Transparent              // Transparent (None)
+        1 -> Color.Black.copy(alpha = 0.55f) // Semi-Dark
+        2 -> Color.Black.copy(alpha = 0.85f) // Deep Black
+        3 -> Color(0xCC0F172A)              // Dark Navy
+        4 -> Color(0xCC262626)              // Charcoal
+        else -> Color.Transparent
+    }
+    val subFontFamily = when (subFontStyleIdx) {
+        2 -> FontFamily.Serif
+        3 -> FontFamily.Monospace
+        else -> FontFamily.SansSerif
+    }
+    val subFontWeight = when (subFontStyleIdx) {
+        1 -> FontWeight.Medium
+        else -> FontWeight.Bold
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -448,6 +680,25 @@ private fun CinemaPlayerUi(
                     VideoAspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                     VideoAspectMode.RATIO_16_9 -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
                     VideoAspectMode.RATIO_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
+                }
+                pv.subtitleView?.let { sv ->
+                    val tf = when (subFontStyleIdx) {
+                        1 -> Typeface.SANS_SERIF
+                        2 -> Typeface.SERIF
+                        3 -> Typeface.MONOSPACE
+                        else -> Typeface.DEFAULT_BOLD
+                    }
+                    sv.setStyle(
+                        CaptionStyleCompat(
+                            subColor.toArgb(),
+                            subBgColor.toArgb(),
+                            android.graphics.Color.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                            android.graphics.Color.BLACK,
+                            tf
+                        )
+                    )
+                    sv.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, if (isPip) 11f else subFontSizeSp)
                 }
             },
             modifier = Modifier
@@ -588,20 +839,45 @@ private fun CinemaPlayerUi(
             }
         }
         if (!activePrimaryText.isNullOrBlank()) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.72f),
-                shape = RoundedCornerShape(10.dp),
+            val effSize = (if (isPip) 11f else subFontSizeSp).sp
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = (if (showControls && !isPip) 145f else subBottomPadDp).dp, start = 16.dp, end = 16.dp)
+                    .padding(bottom = (if (showControls && !isPip) 148f else subBottomPadDp).dp, start = 16.dp, end = 16.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(subBgColor)
+                    .padding(horizontal = if (subBgIdx == 0) 6.dp else 12.dp, vertical = if (subBgIdx == 0) 2.dp else 6.dp),
+                contentAlignment = Alignment.Center
             ) {
+                // PotPlayer Windows-Style Crisp Black Stroke Outline Layer
                 Text(
-                    activePrimaryText,
-                    color = subColor,
-                    fontSize = (if (isPip) 11f else subFontSizeSp).sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    text = activePrimaryText,
+                    style = TextStyle(
+                        color = Color.Black,
+                        fontSize = effSize,
+                        fontFamily = subFontFamily,
+                        fontWeight = subFontWeight,
+                        textAlign = TextAlign.Center,
+                        lineHeight = (if (isPip) 14f else subFontSizeSp * 1.32f).sp,
+                        drawStyle = Stroke(width = 6f, join = StrokeJoin.Round)
+                    )
+                )
+                // Foreground Subtitle Layer with Subtle Drop Shadow
+                Text(
+                    text = activePrimaryText,
+                    style = TextStyle(
+                        color = subColor,
+                        fontSize = effSize,
+                        fontFamily = subFontFamily,
+                        fontWeight = subFontWeight,
+                        textAlign = TextAlign.Center,
+                        lineHeight = (if (isPip) 14f else subFontSizeSp * 1.32f).sp,
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.92f),
+                            offset = Offset(2f, 2f),
+                            blurRadius = 4f
+                        )
+                    )
                 )
             }
         }
@@ -640,7 +916,13 @@ private fun CinemaPlayerUi(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White) }
-                    Text(title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    val epTag = if (playlistUris.size > 1) " [${currentIndex + 1}/${playlistUris.size}]" else ""
+                    val sleepTag = when {
+                        sleepRemainingSec > 0 -> " • 🌙 ${sleepRemainingSec / 60}:${(sleepRemainingSec % 60).toString().padStart(2, '0')}"
+                        stopAtEndOfVideo -> " • 🌙 End"
+                        else -> ""
+                    }
+                    Text("$activeTitle$epTag$sleepTag", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     TextButton(onClick = {
                         preferSwDecoder = !preferSwDecoder
                         activePlayer = onRebuildDecoder(preferSwDecoder)
@@ -662,12 +944,55 @@ private fun CinemaPlayerUi(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    // Floating Seekbar Scene Thumbnail Preview
+                    if (isScrubbing) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xEE0D1219),
+                                border = androidx.compose.foundation.BorderStroke(1.5.dp, TealNeon)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    val bmp = scrubPreviewBmp
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "Preview",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.width(156.dp).height(88.dp).clip(RoundedCornerShape(8.dp))
+                                        )
+                                    }
+                                    Text(
+                                        fmtVideoTime(scrubPosMs),
+                                        color = TealNeon,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Seekbar
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(fmtVideoTime(positionMs), color = TealNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(fmtVideoTime(if (isScrubbing) scrubPosMs else positionMs), color = TealNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         Slider(
-                            value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                            onValueChange = { activePlayer.seekTo(it.toLong()) },
+                            value = (if (isScrubbing) scrubPosMs else positionMs).toFloat().coerceIn(0f, durationMs.toFloat()),
+                            onValueChange = {
+                                isScrubbing = true
+                                scrubPosMs = it.toLong()
+                            },
+                            onValueChangeFinished = {
+                                activePlayer.seekTo(scrubPosMs)
+                                isScrubbing = false
+                            },
                             valueRange = 0f..durationMs.toFloat(),
                             modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
                         )
@@ -723,6 +1048,16 @@ private fun CinemaPlayerUi(
                             )
                         }
                         item {
+                            AssistChip(
+                                onClick = {
+                                    val next = (activePlayer.currentPosition + 85_000L).coerceAtMost(durationMs)
+                                    activePlayer.seekTo(next)
+                                    hudText = "⏩ Skipped Intro (+85s)"
+                                },
+                                label = { Text("⏩ Skip Intro", fontSize = 11.sp) }
+                            )
+                        }
+                        item {
                             FilterChip(
                                 selected = repeatCurrentSub,
                                 onClick = { repeatCurrentSub = !repeatCurrentSub; hudText = if (repeatCurrentSub) "🔁 Subtitle sentence repeat ON" else "Subtitle repeat OFF" },
@@ -754,11 +1089,48 @@ private fun CinemaPlayerUi(
                         item {
                             AssistChip(onClick = { showBookmarkDialog = true }, label = { Text("🔖 Bookmark", fontSize = 11.sp) })
                         }
+                        if (playlistUris.size > 1) {
+                            item {
+                                AssistChip(
+                                    onClick = { if (currentIndex > 0) switchToEpisode(currentIndex - 1) else hudText = "First episode" },
+                                    label = { Text("⏮ Prev Ep", fontSize = 11.sp) }
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = { if (currentIndex + 1 < playlistUris.size) switchToEpisode(currentIndex + 1) else hudText = "Last episode" },
+                                    label = { Text("⏭ Next Ep", fontSize = 11.sp) }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = autoNextEnabled,
+                                    onClick = {
+                                        autoNextEnabled = !autoNextEnabled
+                                        prefs.edit().putBoolean("v_auto_next", autoNextEnabled).apply()
+                                        hudText = if (autoNextEnabled) "⏭️ Auto-Next Episode ON" else "Auto-Next Episode OFF"
+                                    },
+                                    label = { Text("🔄 Auto-Next", fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        item {
+                            val slLbl = when {
+                                sleepRemainingSec > 0 -> "🌙 ${sleepRemainingSec / 60}m"
+                                stopAtEndOfVideo -> "🌙 End Ep"
+                                else -> "🌙 Sleep"
+                            }
+                            FilterChip(
+                                selected = sleepRemainingSec > 0 || stopAtEndOfVideo,
+                                onClick = { showSleepDialog = true },
+                                label = { Text(slLbl, fontSize = 11.sp) }
+                            )
+                        }
                         item {
                             AssistChip(
                                 onClick = {
                                     scope.launch {
-                                        val ok = captureFrameToGallery(context, videoUri, positionMs)
+                                        val ok = captureFrameToGallery(context, activeVideoUri, positionMs)
                                         hudText = if (ok) "📸 Screenshot saved to Gallery" else "Failed to capture frame"
                                     }
                                 },
@@ -797,6 +1169,21 @@ private fun CinemaPlayerUi(
                         audioBoostPct = it.roundToInt()
                         onAudioBoostChange(audioBoostPct)
                     }, valueRange = 100f..200f)
+
+                    Text("🔊 Audio Delay (A-V Sync): ${if (audioDelayMs >= 0) "+" else ""}${audioDelayMs} ms", fontSize = 12.sp, color = TealNeon)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(-100 to "-100", -50 to "-50", 0 to "0ms", 50 to "+50", 100 to "+100").forEach { (delta, lbl) ->
+                            OutlinedButton(
+                                onClick = {
+                                    audioDelayMs = if (delta == 0) 0 else (audioDelayMs + delta).coerceIn(-500, 500)
+                                    onAudioDelayChange(audioDelayMs)
+                                    hudText = "🔊 Audio Delay: ${if (audioDelayMs >= 0) "+" else ""}${audioDelayMs}ms"
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)
+                            ) { Text(lbl, fontSize = 10.sp) }
+                        }
+                    }
 
                     Text("⚡ Speed (0.25x – 4.0x): ${String.format("%.2f", speed)}x", fontSize = 12.sp, color = TealNeon)
                     Slider(value = speed, onValueChange = {
@@ -856,12 +1243,121 @@ private fun CinemaPlayerUi(
                             ) { Text(lbl, fontSize = 10.sp) }
                         }
                     }
-                    Text("Font Size: ${subFontSizeSp.roundToInt()}", fontSize = 12.sp)
-                    Slider(value = subFontSizeSp, onValueChange = { subFontSizeSp = it }, valueRange = 12f..32f)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = subColorIdx == 0, onClick = { subColorIdx = 0 }, label = { Text("White") })
-                        FilterChip(selected = subColorIdx == 1, onClick = { subColorIdx = 1 }, label = { Text("Yellow") })
-                        FilterChip(selected = subColorIdx == 2, onClick = { subColorIdx = 2 }, label = { Text("Cyan") })
+                    // Live PotPlayer Subtitle Style Preview
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF1F2937))
+                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(subBgColor)
+                                .padding(horizontal = if (subBgIdx == 0) 6.dp else 10.dp, vertical = if (subBgIdx == 0) 2.dp else 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "PotPlayer Subtitle Preview — زیرنویس نمونه",
+                                style = TextStyle(
+                                    color = Color.Black,
+                                    fontSize = subFontSizeSp.coerceAtMost(22f).sp,
+                                    fontFamily = subFontFamily,
+                                    fontWeight = subFontWeight,
+                                    textAlign = TextAlign.Center,
+                                    drawStyle = Stroke(width = 5f, join = StrokeJoin.Round)
+                                )
+                            )
+                            Text(
+                                text = "PotPlayer Subtitle Preview — زیرنویس نمونه",
+                                style = TextStyle(
+                                    color = subColor,
+                                    fontSize = subFontSizeSp.coerceAtMost(22f).sp,
+                                    fontFamily = subFontFamily,
+                                    fontWeight = subFontWeight,
+                                    textAlign = TextAlign.Center,
+                                    shadow = Shadow(Color.Black, Offset(2f, 2f), 3f)
+                                )
+                            )
+                        }
+                    }
+
+                    Text("🔠 Subtitle Size: ${subFontSizeSp.roundToInt()} sp", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Slider(
+                        value = subFontSizeSp,
+                        onValueChange = {
+                            subFontSizeSp = it
+                            prefs.edit().putFloat("sub_size_sp", it).apply()
+                        },
+                        valueRange = 12f..34f
+                    )
+
+                    Text("🎨 Text Color", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(
+                            listOf(
+                                0 to "⚪ White",
+                                1 to "🟡 Yellow",
+                                2 to "🔵 Cyan",
+                                3 to "🟢 Green",
+                                4 to "🟠 Orange",
+                                5 to "💠 Sky Blue"
+                            )
+                        ) { (idx, lbl) ->
+                            FilterChip(
+                                selected = subColorIdx == idx,
+                                onClick = {
+                                    subColorIdx = idx
+                                    prefs.edit().putInt("sub_color_idx", idx).apply()
+                                },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    Text("🖼️ Background Color", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(
+                            listOf(
+                                0 to "🚫 Transparent",
+                                1 to "🌫️ Semi-Dark",
+                                2 to "⬛ Black",
+                                3 to "🌌 Navy",
+                                4 to "🪨 Charcoal"
+                            )
+                        ) { (idx, lbl) ->
+                            FilterChip(
+                                selected = subBgIdx == idx,
+                                onClick = {
+                                    subBgIdx = idx
+                                    prefs.edit().putInt("sub_bg_idx", idx).apply()
+                                },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    Text("✒️ Font Style (PotPlayer Windows)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(
+                            listOf(
+                                0 to "PotPlayer Crisp",
+                                1 to "PotPlayer Regular",
+                                2 to "Cinema Serif",
+                                3 to "Monospace"
+                            )
+                        ) { (idx, lbl) ->
+                            FilterChip(
+                                selected = subFontStyleIdx == idx,
+                                onClick = {
+                                    subFontStyleIdx = idx
+                                    prefs.edit().putInt("sub_font_idx", idx).apply()
+                                },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
                     }
                 }
             },
@@ -870,6 +1366,43 @@ private fun CinemaPlayerUi(
     }
 
     // Multi-Audio & Embedded Subtitle Track Picker (for MKV / Dual-Audio Movies)
+    if (showSleepDialog) {
+        AlertDialog(
+            onDismissRequest = { showSleepDialog = false },
+            title = { Text("🌙 Video Sleep Timer") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Automatically pause playback:", style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "1h").forEach { (min, lbl) ->
+                            FilledTonalButton(
+                                onClick = {
+                                    sleepRemainingSec = min * 60
+                                    stopAtEndOfVideo = false
+                                    showSleepDialog = false
+                                    hudText = if (min == 0) "🌙 Sleep Timer OFF" else "🌙 Sleep Timer: ${min}m"
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
+                            ) { Text(lbl, fontSize = 11.sp) }
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            sleepRemainingSec = 0
+                            stopAtEndOfVideo = true
+                            showSleepDialog = false
+                            hudText = "🌙 Will stop at end of current video"
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Stop at End of Current Video", fontSize = 12.sp) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showSleepDialog = false }) { Text("Close") } }
+        )
+    }
+
     if (showTracksDialog) {
         val currentTracks: Tracks = activePlayer.currentTracks
         val audioGroups = currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
