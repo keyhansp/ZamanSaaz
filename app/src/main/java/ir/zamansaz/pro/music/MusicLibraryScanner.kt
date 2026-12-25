@@ -10,10 +10,73 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 object MusicLibraryScanner {
     private val artCache = object : LruCache<String, Bitmap>(24) {}
+    private const val CACHE_FILE = "sonic_library_cache_v9.json"
+
+    fun loadCache(context: Context): List<AudioTrackItem> {
+        val f = File(context.filesDir, CACHE_FILE)
+        if (!f.exists()) return emptyList()
+        return try {
+            val arr = JSONArray(f.readText(Charsets.UTF_8))
+            val out = ArrayList<AudioTrackItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(
+                    AudioTrackItem(
+                        id = o.optLong("id", i.toLong()),
+                        uri = Uri.parse(o.getString("uri")),
+                        title = o.optString("title", "آهنگ بدون نام"),
+                        artist = o.optString("artist", "هنرمند ناشناس"),
+                        album = o.optString("album", "آلبوم نامشخص"),
+                        folderName = o.optString("folderName", "حافظه داخلی"),
+                        folderPath = o.optString("folderPath", "حافظه داخلی"),
+                        durationMs = o.optLong("durationMs", 0L),
+                        sizeBytes = o.optLong("sizeBytes", 0L),
+                        mimeType = o.optString("mimeType", "audio/mpeg"),
+                        bitrateKbps = o.optInt("bitrateKbps", 0),
+                        sampleRateHz = o.optInt("sampleRateHz", 0),
+                        dateAddedSec = o.optLong("dateAddedSec", 0L)
+                    )
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveCache(context: Context, tracks: List<AudioTrackItem>) {
+        try {
+            val arr = JSONArray()
+            tracks.forEach { t ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", t.id)
+                        put("uri", t.uri.toString())
+                        put("title", t.title)
+                        put("artist", t.artist)
+                        put("album", t.album)
+                        put("folderName", t.folderName)
+                        put("folderPath", t.folderPath)
+                        put("durationMs", t.durationMs)
+                        put("sizeBytes", t.sizeBytes)
+                        put("mimeType", t.mimeType)
+                        put("bitrateKbps", t.bitrateKbps)
+                        put("sampleRateHz", t.sampleRateHz)
+                        put("dateAddedSec", t.dateAddedSec)
+                    }
+                )
+            }
+            File(context.filesDir, CACHE_FILE).writeText(arr.toString(), Charsets.UTF_8)
+        } catch (_: Exception) {
+        }
+    }
 
     fun scanDeviceAudio(context: Context): List<AudioTrackItem> {
         val result = mutableListOf<AudioTrackItem>()
@@ -30,7 +93,8 @@ object MusicLibraryScanner {
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.SIZE,
-            MediaStore.Audio.Media.MIME_TYPE
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.DATE_ADDED
         ).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaStore.Audio.Media.RELATIVE_PATH)
@@ -52,6 +116,7 @@ object MusicLibraryScanner {
                 val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+                val dateCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
                 val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
                 } else {
@@ -71,6 +136,7 @@ object MusicLibraryScanner {
                     val album = if (albumRaw.isNullOrBlank() || albumRaw == "<unknown>") "آلبوم نامشخص" else albumRaw
                     val size = cursor.getLong(sizeCol)
                     val mime = cursor.getString(mimeCol) ?: "audio/mpeg"
+                    val dateAdded = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                     val rawPath = if (pathCol >= 0) cursor.getString(pathCol) ?: "" else ""
 
                     val folderPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -94,7 +160,8 @@ object MusicLibraryScanner {
                             durationMs = duration,
                             sizeBytes = size,
                             mimeType = mime,
-                            bitrateKbps = approxBitrate
+                            bitrateKbps = approxBitrate,
+                            dateAddedSec = dateAdded
                         )
                     )
                 }
@@ -153,7 +220,8 @@ object MusicLibraryScanner {
             sizeBytes = sizeBytes,
             mimeType = mime,
             bitrateKbps = bitrateKbps,
-            sampleRateHz = sampleRateHz
+            sampleRateHz = sampleRateHz,
+            dateAddedSec = System.currentTimeMillis() / 1000L
         )
     }
 
@@ -172,6 +240,17 @@ object MusicLibraryScanner {
             null
         } finally {
             try { mmr.release() } catch (_: Exception) {}
+        }
+    }
+
+    fun loadAlbumArtJpegBytes(context: Context, uri: Uri): ByteArray? {
+        val bmp = loadAlbumArt(context, uri) ?: return null
+        return try {
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 75, out)
+            out.toByteArray()
+        } catch (_: Exception) {
+            null
         }
     }
 }

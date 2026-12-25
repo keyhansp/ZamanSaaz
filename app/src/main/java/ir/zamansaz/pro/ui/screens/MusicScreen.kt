@@ -6,12 +6,12 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -28,9 +28,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,21 +55,37 @@ private fun formatDurationMs(ms: Long): String {
 @Composable
 fun MusicScreen(musicVm: MusicViewModel) {
     val context = LocalContext.current
+    val view = LocalView.current
+
     val library by musicVm.library.collectAsState()
+    val sortOrder by musicVm.sortOrder.collectAsState()
+    val sortAsc by musicVm.sortAscending.collectAsState()
     val queue by musicVm.queue.collectAsState()
     val playback by musicVm.playback.collectAsState()
     val dsp by musicVm.dsp.collectAsState()
+    val customPresets by musicVm.customPresets.collectAsState()
     val favorites by musicVm.favorites.collectAsState()
     val playlists by musicVm.playlists.collectAsState()
+    val playCounts by musicVm.playCounts.collectAsState()
+    val recentlyPlayed by musicVm.recentlyPlayed.collectAsState()
+    val bookmarks by musicVm.bookmarks.collectAsState()
     val lyrics by musicVm.lyrics.collectAsState()
     val bars by musicVm.visualizerBars.collectAsState()
     val isScanning by musicVm.isScanning.collectAsState()
 
+    // Keep Screen On while playing (jetAudio option)
+    DisposableEffect(playback.keepScreenOn, playback.isPlaying) {
+        view.keepScreenOn = playback.keepScreenOn && playback.isPlaying
+        onDispose { view.keepScreenOn = false }
+    }
+
     var subTab by remember { mutableIntStateOf(0) } // 0=Player, 1=EQ/DSP, 2=Library, 3=Lyrics/Queue
     var showSleepDialog by remember { mutableStateOf(false) }
-    var showTrackInfoDialog by remember { mutableStateOf(false) }
+    var showTagInfoDialog by remember { mutableStateOf(false) }
+    var showBookmarkDialog by remember { mutableStateOf(false) }
     var showLyricsEditor by remember { mutableStateOf(false) }
-    var showAddToPlaylistTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
+    var showSaveCustomPresetDialog by remember { mutableStateOf(false) }
+    var tracksToAddToPlaylist by remember { mutableStateOf<List<AudioTrackItem>>(emptyList()) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
 
     val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -75,8 +93,12 @@ fun MusicScreen(musicVm: MusicViewModel) {
     } else {
         Manifest.permission.READ_EXTERNAL_STORAGE
     }
+    var hasPerm by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, audioPerm) == PackageManager.PERMISSION_GRANTED)
+    }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasPerm = granted
         if (granted) musicVm.scanLibrary()
     }
 
@@ -97,26 +119,19 @@ fun MusicScreen(musicVm: MusicViewModel) {
         }
     }
 
-    // Auto-scan once if permission is already granted
-    LaunchedEffect(Unit) {
-        if (library.isEmpty() && ContextCompat.checkSelfPermission(context, audioPerm) == PackageManager.PERMISSION_GRANTED) {
-            musicVm.scanLibrary()
-        }
-    }
-
     Column(Modifier.fillMaxSize()) {
-        // Sub-navigation pills (Now Playing / 20-Band EQ & DSP / Library / Lyrics & Queue)
         LazyRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val tabs = listOf(
-                0 to "🎧 پخش‌کننده",
-                1 to "🎛️ اکولایزر ۲۰ بانده و DSP",
-                2 to "📚 کتابخانه (${JalaliDate.toPersianDigits(library.size)})",
-                3 to "📝 متن و صف"
-            )
-            items(tabs) { (idx, title) ->
+            items(
+                listOf(
+                    0 to "🎧 پخش‌کننده",
+                    1 to "🎛️ اکولایزر و DSP",
+                    2 to "📚 کتابخانه (${JalaliDate.toPersianDigits(library.size)})",
+                    3 to "🎶 صف‌ها و متن"
+                )
+            ) { (idx, title) ->
                 FilterChip(
                     selected = subTab == idx,
                     onClick = { subTab = idx },
@@ -130,57 +145,66 @@ fun MusicScreen(musicVm: MusicViewModel) {
                 playback = playback,
                 dsp = dsp,
                 bars = bars,
+                bookmarks = bookmarks,
                 isFavorite = playback.currentTrack?.uri?.toString()?.let { favorites.contains(it) } == true,
                 musicVm = musicVm,
                 onOpenSleep = { showSleepDialog = true },
-                onOpenInfo = { showTrackInfoDialog = true },
+                onOpenBookmark = { showBookmarkDialog = true },
+                onOpenTagInfo = { showTagInfoDialog = true },
                 onOpenLibrary = { subTab = 2 },
                 onPickFiles = { pickAudioLauncher.launch(arrayOf("audio/*")) },
-                onAddToPlaylist = { playback.currentTrack?.let { showAddToPlaylistTrack = it } }
+                onAddToPlaylist = { playback.currentTrack?.let { tracksToAddToPlaylist = listOf(it) } }
             )
-            1 -> EqualizerDspTab(dsp = dsp, musicVm = musicVm)
+            1 -> EqualizerDspTab(
+                dsp = dsp,
+                customPresets = customPresets,
+                hasCurrentTrack = playback.currentTrack != null,
+                musicVm = musicVm,
+                onOpenSaveCustom = { showSaveCustomPresetDialog = true }
+            )
             2 -> MusicLibraryTab(
                 library = library,
+                sortOrder = sortOrder,
+                sortAsc = sortAsc,
+                hasAudioPerm = hasPerm,
                 favorites = favorites,
                 playlists = playlists,
+                playCounts = playCounts,
+                recentlyPlayed = recentlyPlayed,
                 isScanning = isScanning,
                 currentTrackUri = playback.currentTrack?.uri?.toString(),
-                onRequestScan = {
-                    if (ContextCompat.checkSelfPermission(context, audioPerm) == PackageManager.PERMISSION_GRANTED) {
-                        musicVm.scanLibrary()
-                    } else {
-                        permLauncher.launch(audioPerm)
-                    }
+                musicVm = musicVm,
+                onRequestPermissionOrScan = {
+                    if (hasPerm) musicVm.scanLibrary() else permLauncher.launch(audioPerm)
                 },
                 onPickDirectFiles = { pickAudioLauncher.launch(arrayOf("audio/*")) },
                 onPlayTrack = { track, list ->
                     musicVm.playTrackFromLibrary(track, list)
                     subTab = 0
                 },
-                onToggleFav = { musicVm.toggleFavorite(it) },
-                onAddToPlaylist = { showAddToPlaylistTrack = it },
-                onCreatePlaylist = { showNewPlaylistDialog = true },
-                onDeletePlaylist = { musicVm.deletePlaylist(it) }
+                onAddTracksToPlaylist = { tracksToAddToPlaylist = it },
+                onCreatePlaylist = { showNewPlaylistDialog = true }
             )
             3 -> LyricsAndQueueTab(
                 playback = playback,
                 lyrics = lyrics,
                 queue = queue,
+                musicVm = musicVm,
                 onImportLrc = { pickLrcLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
-                onEditLyrics = { showLyricsEditor = true },
-                onPlayQueueIndex = { idx -> musicVm.playQueue(queue, idx) }
+                onEditLyrics = { showLyricsEditor = true }
             )
         }
     }
 
-    // Sleep Timer Dialog (up to 24 hours)
+    // Dual Sleep Timer Dialog (Time up to 24h OR After N Songs)
     if (showSleepDialog) {
         var customMin by remember { mutableStateOf("45") }
         AlertDialog(
             onDismissRequest = { showSleepDialog = false },
-            title = { Text("🌙 تایمر خواب (تا ۲۴ ساعت با محو تدریجی)") },
+            title = { Text("🌙 تایمر خواب دوحالته (زمانی + تعداد آهنگ)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("حالت ۱ — توقف بر اساس زمان (با محو تدریجی):", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         listOf(0 to "خاموش", 15 to "۱۵ د", 30 to "۳۰ د", 60 to "۱ س", 120 to "۲ س").forEach { (m, lbl) ->
                             FilledTonalButton(
@@ -203,36 +227,102 @@ fun MusicScreen(musicVm: MusicViewModel) {
                             showSleepDialog = false
                         }) { Text("تنظیم") }
                     }
+                    Text("حالت ۲ — توقف پس از اتمام N آهنگ (Musicolet):", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(1, 2, 3, 5, 10).forEach { n ->
+                            OutlinedButton(
+                                onClick = { musicVm.setSleepAfterSongs(n); showSleepDialog = false },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
+                            ) { Text("${JalaliDate.toPersianDigits(n)} آهنگ", fontSize = 10.sp, maxLines = 1) }
+                        }
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { showSleepDialog = false }) { Text("بستن") } }
         )
     }
 
-    // Track Tag / Technical Info Inspector
-    if (showTrackInfoDialog) {
-        val t = playback.currentTrack
+    // Add Bookmark Dialog
+    if (showBookmarkDialog) {
+        var bmNote by remember { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { showTrackInfoDialog = false },
-            title = { Text("ℹ️ مشخصات و تگ‌های فایل صوتی") },
+            onDismissRequest = { showBookmarkDialog = false },
+            title = { Text("🔖 ثبت نشانک زمانی در ${formatDurationMs(playback.positionMs)}") },
+            text = {
+                OutlinedTextField(
+                    value = bmNote,
+                    onValueChange = { bmNote = it },
+                    label = { Text("یادداشت (مثلاً: سولو گیتار / نکته مهم پادکست)") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    musicVm.addBookmarkAtCurrentPosition(bmNote)
+                    showBookmarkDialog = false
+                }) { Text("ثبت نشانک") }
+            },
+            dismissButton = { TextButton(onClick = { showBookmarkDialog = false }) { Text("انصراف") } }
+        )
+    }
+
+    // In-App Tag Editor + Technical File Info Dialog
+    if (showTagInfoDialog) {
+        val t = playback.currentTrack
+        var editTitle by remember(t) { mutableStateOf(t?.title ?: "") }
+        var editArtist by remember(t) { mutableStateOf(t?.artist ?: "") }
+        var editAlbum by remember(t) { mutableStateOf(t?.album ?: "") }
+        AlertDialog(
+            onDismissRequest = { showTagInfoDialog = false },
+            title = { Text("🏷️ ویرایشگر تگ و مشخصات فنی فایل") },
             text = {
                 if (t == null) {
-                    Text("هنوز آهنگی انتخاب نشده است.")
+                    Text("هنوز آهنگی در حال پخش نیست.")
                 } else {
                     val mb = String.format("%.2f", t.sizeBytes / (1024f * 1024f))
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("عنوان: ${t.title}", fontWeight = FontWeight.Bold)
-                        Text("هنرمند: ${t.artist}")
-                        Text("آلبوم: ${t.album}")
-                        Text("فرمت: ${t.formatBadge} (${t.mimeType})")
-                        Text("بیت‌ریت تقریبی: ${JalaliDate.toPersianDigits(t.bitrateKbps)} kbps")
-                        if (t.sampleRateHz > 0) Text("نرخ نمونه‌برداری: ${JalaliDate.toPersianDigits(t.sampleRateHz)} Hz")
-                        Text("حجم فایل: ${JalaliDate.toPersianDigits(mb)} مگابایت")
-                        Text("پوشه: ${t.folderPath}", style = MaterialTheme.typography.labelSmall)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("عنوان آهنگ") }, singleLine = true)
+                        OutlinedTextField(value = editArtist, onValueChange = { editArtist = it }, label = { Text("نام هنرمند") }, singleLine = true)
+                        OutlinedTextField(value = editAlbum, onValueChange = { editAlbum = it }, label = { Text("نام آلبوم") }, singleLine = true)
+                        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("فرمت: ${t.formatBadge} (${t.mimeType})", style = MaterialTheme.typography.labelSmall)
+                                Text("بیت‌ریت: ${JalaliDate.toPersianDigits(t.bitrateKbps)} kbps • حجم: ${JalaliDate.toPersianDigits(mb)} MB", style = MaterialTheme.typography.labelSmall)
+                                Text("پوشه: ${t.folderPath}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
             },
-            confirmButton = { Button(onClick = { showTrackInfoDialog = false }) { Text("بستن") } }
+            confirmButton = {
+                if (t != null) {
+                    Button(onClick = {
+                        musicVm.updateTrackTags(t, editTitle, editArtist, editAlbum)
+                        showTagInfoDialog = false
+                    }) { Text("ذخیره تگ‌ها") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { showTagInfoDialog = false }) { Text("بستن") } }
+        )
+    }
+
+    // Save Custom EQ Preset Dialog
+    if (showSaveCustomPresetDialog) {
+        var presetName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSaveCustomPresetDialog = false },
+            title = { Text("💾 ذخیره پریست اکولایزر شخصی") },
+            text = {
+                OutlinedTextField(value = presetName, onValueChange = { presetName = it }, label = { Text("نام پریست (مثلاً: هدفون سونی من)") }, singleLine = true)
+            },
+            confirmButton = {
+                Button(onClick = {
+                    musicVm.saveCustomPreset(presetName)
+                    showSaveCustomPresetDialog = false
+                }) { Text("ذخیره") }
+            },
+            dismissButton = { TextButton(onClick = { showSaveCustomPresetDialog = false }) { Text("انصراف") } }
         )
     }
 
@@ -241,7 +331,7 @@ fun MusicScreen(musicVm: MusicViewModel) {
         var rawLrc by remember { mutableStateOf(lyrics.joinToString("\n") { it.text }) }
         AlertDialog(
             onDismissRequest = { showLyricsEditor = false },
-            title = { Text("📝 ثبت یا ویرایش متن آهنگ (پشتیبانی از فرمت LRC)") },
+            title = { Text("📝 ثبت یا ویرایش متن آهنگ (LRC / ساده)") },
             text = {
                 OutlinedTextField(
                     value = rawLrc,
@@ -251,20 +341,17 @@ fun MusicScreen(musicVm: MusicViewModel) {
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    musicVm.saveLyricsForCurrentTrack(rawLrc)
-                    showLyricsEditor = false
-                }) { Text("ذخیره متن") }
+                Button(onClick = { musicVm.saveLyricsForCurrentTrack(rawLrc); showLyricsEditor = false }) { Text("ذخیره متن") }
             },
             dismissButton = { TextButton(onClick = { showLyricsEditor = false }) { Text("انصراف") } }
         )
     }
 
-    // Add to Playlist Dialog
-    showAddToPlaylistTrack?.let { targetTrack ->
+    // Add Track(s) to Playlist Dialog
+    if (tracksToAddToPlaylist.isNotEmpty()) {
         AlertDialog(
-            onDismissRequest = { showAddToPlaylistTrack = null },
-            title = { Text("📂 افزودن به پلی‌لیست") },
+            onDismissRequest = { tracksToAddToPlaylist = emptyList() },
+            title = { Text("📂 افزودن ${JalaliDate.toPersianDigits(tracksToAddToPlaylist.size)} آهنگ به پلی‌لیست") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (playlists.isEmpty()) {
@@ -273,24 +360,23 @@ fun MusicScreen(musicVm: MusicViewModel) {
                         playlists.keys.forEach { name ->
                             FilledTonalButton(
                                 onClick = {
-                                    musicVm.addTrackToPlaylist(name, targetTrack)
-                                    showAddToPlaylistTrack = null
+                                    musicVm.addTracksToPlaylist(name, tracksToAddToPlaylist)
+                                    tracksToAddToPlaylist = emptyList()
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("🎵 $name") }
                         }
                     }
                     OutlinedButton(
-                        onClick = { showAddToPlaylistTrack = null; showNewPlaylistDialog = true },
+                        onClick = { tracksToAddToPlaylist = emptyList(); showNewPlaylistDialog = true },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("+ ساخت پلی‌لیست جدید") }
                 }
             },
-            confirmButton = { TextButton(onClick = { showAddToPlaylistTrack = null }) { Text("بستن") } }
+            confirmButton = { TextButton(onClick = { tracksToAddToPlaylist = emptyList() }) { Text("بستن") } }
         )
     }
 
-    // Create Playlist Dialog
     if (showNewPlaylistDialog) {
         var plName by remember { mutableStateOf("") }
         AlertDialog(
@@ -300,10 +386,7 @@ fun MusicScreen(musicVm: MusicViewModel) {
                 OutlinedTextField(value = plName, onValueChange = { plName = it }, label = { Text("نام پلی‌لیست (مثلاً: تمرکز عمیق)") }, singleLine = true)
             },
             confirmButton = {
-                Button(onClick = {
-                    musicVm.createPlaylist(plName)
-                    showNewPlaylistDialog = false
-                }) { Text("ایجاد") }
+                Button(onClick = { musicVm.createPlaylist(plName); showNewPlaylistDialog = false }) { Text("ایجاد") }
             },
             dismissButton = { TextButton(onClick = { showNewPlaylistDialog = false }) { Text("انصراف") } }
         )
@@ -315,10 +398,12 @@ private fun NowPlayingTab(
     playback: MusicPlaybackState,
     dsp: MusicDspState,
     bars: List<Float>,
+    bookmarks: List<AudioBookmark>,
     isFavorite: Boolean,
     musicVm: MusicViewModel,
     onOpenSleep: () -> Unit,
-    onOpenInfo: () -> Unit,
+    onOpenBookmark: () -> Unit,
+    onOpenTagInfo: () -> Unit,
     onOpenLibrary: () -> Unit,
     onPickFiles: () -> Unit,
     onAddToPlaylist: () -> Unit
@@ -326,6 +411,7 @@ private fun NowPlayingTab(
     val track = playback.currentTrack
     val dur = playback.durationMs.coerceAtLeast(1L)
     val pos = playback.positionMs.coerceIn(0L, dur)
+    var dragAccum by remember { mutableFloatStateOf(0f) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -344,12 +430,22 @@ private fun NowPlayingTab(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Album Art / Disc
+                    // Swipeable Album Art (Swipe Left/Right -> Next/Prev Track!)
                     Box(
                         modifier = Modifier
                             .size(210.dp)
                             .clip(RoundedCornerShape(26.dp))
-                            .background(Brush.linearGradient(listOf(TealDeep, Color(0xFF1E3A8A), Color(0xFF312E81)))),
+                            .background(Brush.linearGradient(listOf(TealDeep, Color(0xFF1E3A8A), Color(0xFF312E81))))
+                            .pointerInput(Unit) {
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        if (dragAccum > 80f) musicVm.prevTrack()
+                                        else if (dragAccum < -80f) musicVm.nextTrack()
+                                        dragAccum = 0f
+                                    },
+                                    onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount }
+                                )
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         if (playback.currentAlbumArt != null) {
@@ -368,47 +464,33 @@ private fun NowPlayingTab(
                                 color = Color.Black.copy(alpha = 0.65f),
                                 modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
                             ) {
-                                Text(
-                                    track.formatBadge,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    color = TealNeon,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Text(track.formatBadge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp), color = TealNeon, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.Black.copy(alpha = 0.5f),
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp)
+                        ) {
+                            Text("↔ کشیدن کاور = آهنگ بعدی/قبلی", modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), color = Color.White.copy(alpha = 0.8f), fontSize = 9.sp)
                         }
                     }
 
                     // Live 24-Bar Audio Spectrum Visualizer
-                    Canvas(Modifier.fillMaxWidth().height(46.dp)) {
+                    Canvas(Modifier.fillMaxWidth().height(44.dp)) {
                         val count = bars.size.coerceAtLeast(1)
                         val gap = 6f
                         val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(4f)
                         bars.forEachIndexed { idx, amp ->
                             val h = (size.height * amp).coerceAtLeast(6f)
-                            val c = when {
-                                idx < 8 -> TealNeon
-                                idx < 16 -> IndigoAccent
-                                else -> AmberWarm
-                            }
-                            drawRoundRect(
-                                color = c,
-                                topLeft = Offset(idx * (barW + gap), size.height - h),
-                                size = Size(barW, h),
-                                cornerRadius = CornerRadius(6f, 6f)
-                            )
+                            val c = when { idx < 8 -> TealNeon; idx < 16 -> IndigoAccent; else -> AmberWarm }
+                            drawRoundRect(color = c, topLeft = Offset(idx * (barW + gap), size.height - h), size = Size(barW, h), cornerRadius = CornerRadius(6f, 6f))
                         }
                     }
 
-                    // Track Title, Artist & Favorite
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                track?.title ?: "موزیک‌پلیر حرفه‌ای SONIC",
-                                style = MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text(track?.title ?: "موزیک‌پلیر حرفه‌ای SONIC ULTRA", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 track?.let { "${it.artist} • ${it.album}" } ?: "از «کتابخانه» یا «انتخاب فایل» آهنگ باز کنید",
                                 style = MaterialTheme.typography.bodySmall,
@@ -430,133 +512,99 @@ private fun NowPlayingTab(
 
                     if (track == null) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(onClick = onOpenLibrary, modifier = Modifier.weight(1f)) {
-                                Text("📚 کتابخانه گوشی", fontSize = 12.sp)
-                            }
-                            FilledTonalButton(onClick = onPickFiles, modifier = Modifier.weight(1f)) {
-                                Text("+ انتخاب فایل", fontSize = 12.sp)
-                            }
+                            Button(onClick = onOpenLibrary, modifier = Modifier.weight(1f)) { Text("📚 کتابخانه گوشی", fontSize = 12.sp) }
+                            FilledTonalButton(onClick = onPickFiles, modifier = Modifier.weight(1f)) { Text("+ انتخاب فایل", fontSize = 12.sp) }
                         }
                     }
 
-                    // Seekbar + Elapsed / Total + A-B Status
                     Column(Modifier.fillMaxWidth()) {
-                        Slider(
-                            value = pos.toFloat(),
-                            onValueChange = { musicVm.seekTo(it.toLong()) },
-                            valueRange = 0f..dur.toFloat(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Slider(value = pos.toFloat(), onValueChange = { musicVm.seekTo(it.toLong()) }, valueRange = 0f..dur.toFloat(), modifier = Modifier.fillMaxWidth())
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(formatDurationMs(pos), style = MaterialTheme.typography.labelSmall, color = TealNeon)
                             if (playback.pointAMs != null) {
                                 val abTxt = if (playback.pointBMs != null) {
                                     "🔁 A ${formatDurationMs(playback.pointAMs)} ↔ B ${formatDurationMs(playback.pointBMs)}"
-                                } else {
-                                    "🔁 A: ${formatDurationMs(playback.pointAMs)} (نقطه B را بزنید)"
-                                }
+                                } else "🔁 A: ${formatDurationMs(playback.pointAMs)}"
                                 Text(abTxt, style = MaterialTheme.typography.labelSmall, color = AmberWarm, fontWeight = FontWeight.Bold)
                             }
                             Text(formatDurationMs(dur), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
 
-                    // Main Transport Controls (Prev / REW / Play-Pause / FF / Next)
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { musicVm.toggleShuffle() }) {
-                            Icon(Icons.Rounded.Shuffle, "پخش تصادفی", tint = if (playback.shuffleEnabled) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Rounded.Shuffle, "تصادفی", tint = if (playback.shuffleEnabled) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        IconButton(onClick = { musicVm.prevTrack() }) {
-                            Icon(Icons.Rounded.SkipPrevious, "قبلی", Modifier.size(30.dp))
-                        }
-                        IconButton(onClick = { musicVm.skipBackward() }) {
-                            Icon(Icons.Rounded.Replay10, "عقب", Modifier.size(26.dp))
-                        }
+                        IconButton(onClick = { musicVm.prevTrack() }) { Icon(Icons.Rounded.SkipPrevious, "قبلی", Modifier.size(30.dp)) }
+                        IconButton(onClick = { musicVm.skipBackward() }) { Icon(Icons.Rounded.Replay10, "عقب", Modifier.size(26.dp)) }
                         FilledIconButton(
                             onClick = { musicVm.togglePlayPause() },
                             modifier = Modifier.size(62.dp),
                             colors = IconButtonDefaults.filledIconButtonColors(containerColor = TealDeep, contentColor = Color.White)
                         ) {
-                            Icon(
-                                if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = "پخش/توقف",
-                                modifier = Modifier.size(36.dp)
-                            )
+                            Icon(if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "پخش/توقف", Modifier.size(36.dp))
                         }
-                        IconButton(onClick = { musicVm.skipForward() }) {
-                            Icon(Icons.Rounded.Forward10, "جلو", Modifier.size(26.dp))
-                        }
-                        IconButton(onClick = { musicVm.nextTrack() }) {
-                            Icon(Icons.Rounded.SkipNext, "بعدی", Modifier.size(30.dp))
-                        }
+                        IconButton(onClick = { musicVm.skipForward() }) { Icon(Icons.Rounded.Forward10, "جلو", Modifier.size(26.dp)) }
+                        IconButton(onClick = { musicVm.nextTrack() }) { Icon(Icons.Rounded.SkipNext, "بعدی", Modifier.size(30.dp)) }
                         IconButton(onClick = { musicVm.cycleRepeatMode() }) {
                             Icon(
                                 if (playback.repeatMode == MusicRepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                                contentDescription = playback.repeatMode.label,
+                                playback.repeatMode.label,
                                 tint = if (playback.repeatMode != MusicRepeatMode.OFF) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    // Active DSP & Speed Quick Strip
                     Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "🎛️ ${if (dsp.masterEnabled) JetAudioPresets.all32[dsp.presetIndex].name else "DSP خاموش"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TealNeon,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                "سرعت ${JalaliDate.toPersianDigits((dsp.speed * 100).roundToInt())}٪ • گام ${if (dsp.pitchSemitones >= 0) "+" else ""}${JalaliDate.toPersianDigits(dsp.pitchSemitones)}",
-                                style = MaterialTheme.typography.labelSmall
-                            )
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("🎛️ ${if (dsp.masterEnabled) JetAudioPresets.all32[dsp.presetIndex].name else "DSP خاموش"}", style = MaterialTheme.typography.labelSmall, color = TealNeon, fontWeight = FontWeight.Bold)
+                            Text("سرعت ${JalaliDate.toPersianDigits((dsp.speed * 100).roundToInt())}٪ • گام ${if (dsp.pitchSemitones >= 0) "+" else ""}${JalaliDate.toPersianDigits(dsp.pitchSemitones)}", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
             }
         }
 
-        // Pro Feature Quick Actions (A-B Repeat, Sleep Timer, Shake-to-Next, Playlist, Info)
+        // Pro Feature Chips
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { FilterChip(selected = playback.pointAMs != null, onClick = { musicVm.toggleABRepeat() }, label = { Text("🔁 A↔B", fontSize = 11.sp) }) }
                 item {
-                    FilterChip(
-                        selected = playback.pointAMs != null,
-                        onClick = { musicVm.toggleABRepeat() },
-                        label = { Text("🔁 تکرار A↔B", fontSize = 11.sp) }
-                    )
+                    val sleepLabel = when {
+                        playback.sleepRemainingSec > 0 -> "🌙 ${JalaliDate.toPersianDigits(playback.sleepRemainingSec / 60)}:${JalaliDate.toPersianDigits((playback.sleepRemainingSec % 60).toString().padStart(2, '0'))}"
+                        playback.sleepSongsRemaining > 0 -> "🌙 ${JalaliDate.toPersianDigits(playback.sleepSongsRemaining)} آهنگ"
+                        else -> "🌙 تایمر خواب"
+                    }
+                    FilterChip(selected = playback.sleepRemainingSec > 0 || playback.sleepSongsRemaining > 0, onClick = onOpenSleep, label = { Text(sleepLabel, fontSize = 11.sp) })
                 }
-                item {
-                    val sleepLabel = if (playback.sleepRemainingSec > 0) {
-                        "🌙 ${JalaliDate.toPersianDigits(playback.sleepRemainingSec / 60)}:${JalaliDate.toPersianDigits((playback.sleepRemainingSec % 60).toString().padStart(2, '0'))}"
-                    } else "🌙 تایمر خواب"
-                    FilterChip(
-                        selected = playback.sleepRemainingSec > 0,
-                        onClick = onOpenSleep,
-                        label = { Text(sleepLabel, fontSize = 11.sp) }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = playback.shakeToNext,
-                        onClick = { musicVm.setShakeToNext(!playback.shakeToNext) },
-                        label = { Text("📳 تکان = بعدی", fontSize = 11.sp) }
-                    )
-                }
-                item {
-                    AssistChip(onClick = onAddToPlaylist, label = { Text("📂 پلی‌لیست", fontSize = 11.sp) })
-                }
-                item {
-                    AssistChip(onClick = onOpenInfo, label = { Text("ℹ️ تگ و اطلاعات", fontSize = 11.sp) })
+                item { AssistChip(onClick = onOpenBookmark, label = { Text("🔖 نشانک زمانی", fontSize = 11.sp) }) }
+                item { FilterChip(selected = playback.shakeToNext, onClick = { musicVm.setShakeToNext(!playback.shakeToNext) }, label = { Text("📳 تکان = بعدی", fontSize = 11.sp) }) }
+                item { FilterChip(selected = playback.keepScreenOn, onClick = { musicVm.setKeepScreenOn(!playback.keepScreenOn) }, label = { Text("☀️ صفحه روشن", fontSize = 11.sp) }) }
+                item { AssistChip(onClick = onAddToPlaylist, label = { Text("📂 پلی‌لیست", fontSize = 11.sp) }) }
+                item { AssistChip(onClick = onOpenTagInfo, label = { Text("🏷️ تگ و اطلاعات", fontSize = 11.sp) }) }
+            }
+        }
+
+        // Bookmarks List for Current Track (Musicolet / Poweramp)
+        if (bookmarks.isNotEmpty()) {
+            item {
+                Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("🔖 نشانک‌های زمانی این آهنگ", style = MaterialTheme.typography.titleMedium)
+                        bookmarks.forEach { bm ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant).clickable { musicVm.seekTo(bm.positionMs) }.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(formatDurationMs(bm.positionMs), color = TealNeon, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Spacer(Modifier.width(10.dp))
+                                Text(bm.note, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                IconButton(onClick = { musicVm.deleteBookmark(bm) }, modifier = Modifier.size(26.dp)) {
+                                    Icon(Icons.Rounded.Close, null, Modifier.size(14.dp), tint = RoseAlert)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -564,90 +612,98 @@ private fun NowPlayingTab(
 }
 
 @Composable
-private fun EqualizerDspTab(dsp: MusicDspState, musicVm: MusicViewModel) {
+private fun EqualizerDspTab(
+    dsp: MusicDspState,
+    customPresets: Map<String, List<Float>>,
+    hasCurrentTrack: Boolean,
+    musicVm: MusicViewModel,
+    onOpenSaveCustom: () -> Unit
+) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
     ) {
-        // Master Switch + 32 Presets + 20-Band Graphic Equalizer
         item {
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            Text("🎛️ اکولایزر گرافیکی ۲۰ بانده (jetAudio Pro)", style = MaterialTheme.typography.titleMedium)
-                            Text("۳۲ پریست حرفه‌ای + کنترل دقیق ۳۱Hz تا ۱۶KHz (رایگان و کامل)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(Modifier.weight(1f)) {
+                            Text("🎛️ اکولایزر ۲۰ بانده + Preamp (jetAudio & Poweramp)", style = MaterialTheme.typography.titleMedium)
+                            Text("۳۲ پریست آماده + پریست شخصی + قفل EQ اختصاصی برای هر آهنگ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(checked = dsp.masterEnabled, onCheckedChange = { musicVm.setMasterDspEnabled(it) })
                     }
 
-                    // 32 Presets Horizontal Selector
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        itemsIndexed(JetAudioPresets.all32) { idx, preset ->
-                            FilterChip(
-                                selected = dsp.presetIndex == idx,
-                                onClick = { musicVm.applyEqPreset(idx) },
-                                label = { Text(preset.name, fontSize = 11.sp) }
-                            )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilledTonalButton(onClick = onOpenSaveCustom, modifier = Modifier.weight(1f)) {
+                            Text("💾 ذخیره پریست شخصی", fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { musicVm.lockCurrentPresetForCurrentSong() },
+                            enabled = hasCurrentTrack,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("🔒 قفل برای این آهنگ", fontSize = 11.sp) }
+                    }
+
+                    if (customPresets.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(customPresets.keys.toList()) { name ->
+                                AssistChip(onClick = { musicVm.applyCustomPreset(name) }, label = { Text("⭐ $name", fontSize = 11.sp) })
+                            }
                         }
                     }
 
-                    // 20-Band Vertical Sliders Row (Scrollable)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        itemsIndexed(JetAudioPresets.all32) { idx, preset ->
+                            FilterChip(selected = dsp.presetIndex == idx, onClick = { musicVm.applyEqPreset(idx) }, label = { Text(preset.name, fontSize = 11.sp) })
+                        }
+                    }
+
+                    // Poweramp Preamp + Independent Bass & Treble Tone Controls
+                    DspSliderRow("⚡ Preamp (تقویت پیش‌ورودی)", "${if (dsp.preampDb >= 0f) "+" else ""}${dsp.preampDb.roundToInt()} dB", dsp.preampDb, -12f..12f, dsp.masterEnabled) {
+                        musicVm.setPreampDb(it)
+                    }
+                    DspSliderRow("🥁 کنترل تن بیس (Poweramp Bass)", "${if (dsp.toneBassDb >= 0f) "+" else ""}${dsp.toneBassDb.roundToInt()} dB", dsp.toneBassDb, -10f..10f, dsp.masterEnabled) {
+                        musicVm.setToneBass(it)
+                    }
+                    DspSliderRow("✨ کنترل تن تریبل (Poweramp Treble)", "${if (dsp.toneTrebleDb >= 0f) "+" else ""}${dsp.toneTrebleDb.roundToInt()} dB", dsp.toneTrebleDb, -10f..10f, dsp.masterEnabled) {
+                        musicVm.setToneTreble(it)
+                    }
+
+                    // 20-Band Vertical Sliders Row
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         dsp.bandGainsDb.forEachIndexed { idx, gain ->
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.width(38.dp)
-                            ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(38.dp)) {
                                 Text(
                                     "${if (gain > 0f) "+" else ""}${gain.roundToInt()}",
                                     fontSize = 10.sp,
                                     color = if (gain > 0f) TealNeon else if (gain < 0f) AmberWarm else MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Box(
-                                    modifier = Modifier.height(140.dp).width(34.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
+                                Box(modifier = Modifier.height(136.dp).width(34.dp), contentAlignment = Alignment.Center) {
                                     Slider(
                                         value = gain,
                                         onValueChange = { musicVm.setBandGain(idx, it) },
                                         valueRange = -12f..12f,
                                         enabled = dsp.masterEnabled,
                                         modifier = Modifier
-                                            .graphicsLayer {
-                                                rotationZ = 270f
-                                                transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                            }
+                                            .graphicsLayer { rotationZ = 270f; transformOrigin = TransformOrigin(0.5f, 0.5f) }
                                             .layout { measurable, constraints ->
                                                 val placeable = measurable.measure(
-                                                    Constraints(
-                                                        minWidth = constraints.minHeight,
-                                                        maxWidth = constraints.maxHeight,
-                                                        minHeight = constraints.minWidth,
-                                                        maxHeight = constraints.maxWidth
-                                                    )
+                                                    Constraints(constraints.minHeight, constraints.maxHeight, constraints.minWidth, constraints.maxWidth)
                                                 )
                                                 layout(placeable.height, placeable.width) {
                                                     placeable.place(-placeable.width / 2 + placeable.height / 2, -placeable.height / 2 + placeable.width / 2)
                                                 }
                                             }
-                                            .width(136.dp)
+                                            .width(132.dp)
                                     )
                                 }
-                                Text(
-                                    JetAudioPresets.frequencyLabels[idx],
-                                    fontSize = 9.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
+                                Text(JetAudioPresets.frequencyLabels[idx], fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                             }
                         }
                     }
@@ -655,41 +711,27 @@ private fun EqualizerDspTab(dsp: MusicDspState, musicVm: MusicViewModel) {
             }
         }
 
-        // jetAudio Signature Sound Effects (X-Bass, X-Wide, Crystalizer, AGC, Loudness, Reverb, Stereo Balance)
         item {
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("🔊 افکت‌های صوتی حرفه‌ای (X-Bass / X-Wide / Crystalizer / AGC)", style = MaterialTheme.typography.titleMedium)
-
-                    DspSliderRow("🔥 X-Bass (تقویت بیس عمیق)", "${JalaliDate.toPersianDigits(dsp.xBass / 10)}٪", dsp.xBass.toFloat(), 0f..1000f, dsp.masterEnabled) {
-                        musicVm.setXBass(it.toInt())
-                    }
-                    DspSliderRow("🌐 X-Wide (فضاسازی سه‌بعدی 3D)", "${JalaliDate.toPersianDigits(dsp.xWide / 10)}٪", dsp.xWide.toFloat(), 0f..1000f, dsp.masterEnabled) {
-                        musicVm.setXWide(it.toInt())
-                    }
-                    DspSliderRow("💎 Crystalizer (شفافیت و تفکیک Hi-Res)", "${JalaliDate.toPersianDigits(dsp.crystalizer)}٪", dsp.crystalizer.toFloat(), 0f..100f, dsp.masterEnabled) {
-                        musicVm.setCrystalizer(it.toInt())
-                    }
-                    DspSliderRow("📢 تقویت بلندی صدا (Loudness)", "+${JalaliDate.toPersianDigits(dsp.loudnessMb / 100)} dB", dsp.loudnessMb.toFloat(), 0f..1200f, dsp.masterEnabled) {
-                        musicVm.setLoudnessBoost(it.toInt())
-                    }
+                    Text("🔊 افکت‌های صوتی (X-Bass / X-Wide / Crystalizer / AGC / Reverb)", style = MaterialTheme.typography.titleMedium)
+                    DspSliderRow("🔥 X-Bass", "${JalaliDate.toPersianDigits(dsp.xBass / 10)}٪", dsp.xBass.toFloat(), 0f..1000f, dsp.masterEnabled) { musicVm.setXBass(it.toInt()) }
+                    DspSliderRow("🌐 X-Wide (3D Stereo)", "${JalaliDate.toPersianDigits(dsp.xWide / 10)}٪", dsp.xWide.toFloat(), 0f..1000f, dsp.masterEnabled) { musicVm.setXWide(it.toInt()) }
+                    DspSliderRow("💎 Crystalizer (Hi-Res)", "${JalaliDate.toPersianDigits(dsp.crystalizer)}٪", dsp.crystalizer.toFloat(), 0f..100f, dsp.masterEnabled) { musicVm.setCrystalizer(it.toInt()) }
+                    DspSliderRow("📢 Loudness Boost", "+${JalaliDate.toPersianDigits(dsp.loudnessMb / 100)} dB", dsp.loudnessMb.toFloat(), 0f..1200f, dsp.masterEnabled) { musicVm.setLoudnessBoost(it.toInt()) }
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("🎚️ AGC (کنترل خودکار بهره + لیمیتر ضد دیستورشن)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text("جلوگیری از افت و خیز ناگهانی صدا بین آهنگ‌ها", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("🎚️ AGC + Limiter (هم‌سطح‌سازی هوشمند)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text("جلوگیری از نوسان حجم بین آهنگ‌ها و دیستورشن", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(checked = dsp.agcEnabled, onCheckedChange = { musicVm.setAgcEnabled(it) }, enabled = dsp.masterEnabled)
                     }
 
-                    Text("🏛️ افکت محیطی Reverb (۷ سالن):", style = MaterialTheme.typography.labelLarge)
+                    Text("🏛️ Reverb (۷ سالن):", style = MaterialTheme.typography.labelLarge)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(ReverbRoom.entries) { room ->
-                            FilterChip(
-                                selected = dsp.reverb == room,
-                                onClick = { musicVm.setReverb(room) },
-                                label = { Text(room.label, fontSize = 11.sp) }
-                            )
+                            FilterChip(selected = dsp.reverb == room, onClick = { musicVm.setReverb(room) }, label = { Text(room.label, fontSize = 11.sp) })
                         }
                     }
 
@@ -698,40 +740,27 @@ private fun EqualizerDspTab(dsp: MusicDspState, musicVm: MusicViewModel) {
                         dsp.stereoBalance > 0.08f -> "راست ${JalaliDate.toPersianDigits((dsp.stereoBalance * 100).roundToInt())}٪"
                         else -> "متعادل (مرکز)"
                     }
-                    DspSliderRow("⚖️ تعادل استریو چپ / راست (Balance)", balLabel, dsp.stereoBalance, -1f..1f, dsp.masterEnabled) {
+                    DspSliderRow("⚖️ تعادل چپ / راست (Balance)", balLabel, dsp.stereoBalance, -1f..1f, dsp.masterEnabled) {
                         musicVm.setStereoBalance(if (kotlin.math.abs(it) < 0.06f) 0f else it)
                     }
                 }
             }
         }
 
-        // Speed (50%-200%), Independent Pitch Shifter (-12..+12), Crossfade & FF/REW Interval
         item {
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("⚡ سرعت، تغییر گام (Pitch) و Crossfade", style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { musicVm.setPlaybackSpeed(1.0f); musicVm.setPitchSemitones(0) }) {
-                            Text("بازنشانی", fontSize = 11.sp)
-                        }
+                        Text("⚡ سرعت، Pitch Shifter و Crossfade", style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { musicVm.setPlaybackSpeed(1.0f); musicVm.setPitchSemitones(0) }) { Text("بازنشانی", fontSize = 11.sp) }
                     }
-                    DspSliderRow("⏩ سرعت پخش (۵۰٪ تا ۲۰۰٪)", "${JalaliDate.toPersianDigits((dsp.speed * 100).roundToInt())}٪", dsp.speed, 0.5f..2.0f, true) {
-                        musicVm.setPlaybackSpeed((it * 20).roundToInt() / 20f)
-                    }
-                    DspSliderRow("🎼 تغییر گام صدا (Pitch Shifter)", "${if (dsp.pitchSemitones >= 0) "+" else ""}${JalaliDate.toPersianDigits(dsp.pitchSemitones)} نیم‌پرده", dsp.pitchSemitones.toFloat(), -12f..12f, true) {
-                        musicVm.setPitchSemitones(it.roundToInt())
-                    }
-                    DspSliderRow("🌊 محو تدریجی و Crossfade", "${JalaliDate.toPersianDigits(dsp.crossfadeSec)} ثانیه", dsp.crossfadeSec.toFloat(), 0f..10f, true) {
-                        musicVm.setCrossfadeSec(it.roundToInt())
-                    }
-                    Text("⏱️ گام جلو و عقب بردن (FF / REW):", style = MaterialTheme.typography.labelLarge)
+                    DspSliderRow("⏩ سرعت پخش (۵۰٪ تا ۲۰۰٪)", "${JalaliDate.toPersianDigits((dsp.speed * 100).roundToInt())}٪", dsp.speed, 0.5f..2.0f, true) { musicVm.setPlaybackSpeed((it * 20).roundToInt() / 20f) }
+                    DspSliderRow("🎼 تغییر گام (Pitch)", "${if (dsp.pitchSemitones >= 0) "+" else ""}${JalaliDate.toPersianDigits(dsp.pitchSemitones)} نیم‌پرده", dsp.pitchSemitones.toFloat(), -12f..12f, true) { musicVm.setPitchSemitones(it.roundToInt()) }
+                    DspSliderRow("🌊 Crossfade / محو تدریجی", "${JalaliDate.toPersianDigits(dsp.crossfadeSec)} ثانیه", dsp.crossfadeSec.toFloat(), 0f..10f, true) { musicVm.setCrossfadeSec(it.roundToInt()) }
+                    Text("⏱️ گام جلو/عقب (FF / REW):", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(5, 10, 15, 30).forEach { sec ->
-                            FilterChip(
-                                selected = dsp.skipIntervalSec == sec,
-                                onClick = { musicVm.setSkipIntervalSec(sec) },
-                                label = { Text("${JalaliDate.toPersianDigits(sec)} ثانیه", fontSize = 11.sp) }
-                            )
+                            FilterChip(selected = dsp.skipIntervalSec == sec, onClick = { musicVm.setSkipIntervalSec(sec) }, label = { Text("${JalaliDate.toPersianDigits(sec)} ث", fontSize = 11.sp) })
                         }
                     }
                 }
@@ -741,14 +770,7 @@ private fun EqualizerDspTab(dsp: MusicDspState, musicVm: MusicViewModel) {
 }
 
 @Composable
-private fun DspSliderRow(
-    title: String,
-    valueText: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    enabled: Boolean,
-    onChange: (Float) -> Unit
-) {
+private fun DspSliderRow(title: String, valueText: String, value: Float, range: ClosedFloatingPointRange<Float>, enabled: Boolean, onChange: (Float) -> Unit) {
     Column {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(title, style = MaterialTheme.typography.bodyMedium)
@@ -761,28 +783,35 @@ private fun DspSliderRow(
 @Composable
 private fun MusicLibraryTab(
     library: List<AudioTrackItem>,
+    sortOrder: MusicSortOrder,
+    sortAsc: Boolean,
+    hasAudioPerm: Boolean,
     favorites: Set<String>,
     playlists: Map<String, List<String>>,
+    playCounts: Map<String, Int>,
+    recentlyPlayed: List<String>,
     isScanning: Boolean,
     currentTrackUri: String?,
-    onRequestScan: () -> Unit,
+    musicVm: MusicViewModel,
+    onRequestPermissionOrScan: () -> Unit,
     onPickDirectFiles: () -> Unit,
     onPlayTrack: (AudioTrackItem, List<AudioTrackItem>) -> Unit,
-    onToggleFav: (AudioTrackItem) -> Unit,
-    onAddToPlaylist: (AudioTrackItem) -> Unit,
-    onCreatePlaylist: () -> Unit,
-    onDeletePlaylist: (String) -> Unit
+    onAddTracksToPlaylist: (List<AudioTrackItem>) -> Unit,
+    onCreatePlaylist: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
-    var category by remember { mutableIntStateOf(0) } // 0=Songs, 1=Folders, 2=Albums, 3=Artists, 4=Playlists, 5=Favs
+    var category by remember { mutableIntStateOf(0) } // 0=Songs, 1=Folders, 2=Albums, 3=Artists, 4=Playlists, 5=MostPlayed, 6=Recent, 7=Favs
     var selectedGroup by remember { mutableStateOf<String?>(null) }
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val baseList = remember(library, search) {
-        if (search.isBlank()) library
+    val baseList = remember(library, search, sortOrder, sortAsc, playCounts) {
+        val filtered = if (search.isBlank()) library
         else library.filter {
             it.title.contains(search, true) || it.artist.contains(search, true) ||
                 it.album.contains(search, true) || it.folderName.contains(search, true)
         }
+        musicVm.sortedTracks(filtered)
     }
 
     LazyColumn(
@@ -790,6 +819,18 @@ private fun MusicLibraryTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
     ) {
+        if (!hasAudioPerm) {
+            item {
+                Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("برای بارگذاری خودکار آهنگ‌های گوشی، یک‌بار دسترسی صدا را تایید کنید.", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = onRequestPermissionOrScan) { Text("تایید", fontSize = 12.sp) }
+                    }
+                }
+            }
+        }
+
         item {
             OutlinedTextField(
                 value = search,
@@ -802,17 +843,64 @@ private fun MusicLibraryTab(
             )
         }
 
+        // Action Bar: Direct Pick + Multi-Select + Refresh
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = onRequestScan, modifier = Modifier.weight(1f), enabled = !isScanning) {
-                    Text(if (isScanning) "در حال اسکن..." else "🔄 اسکن موزیک گوشی", fontSize = 12.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                FilledTonalButton(onClick = onPickDirectFiles, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("+ فایل مستقیم", fontSize = 11.sp)
                 }
-                FilledTonalButton(onClick = onPickDirectFiles, modifier = Modifier.weight(1f)) {
-                    Text("+ انتخاب فایل مستقیم", fontSize = 12.sp)
+                FilterChip(
+                    selected = multiSelectMode,
+                    onClick = { multiSelectMode = !multiSelectMode; if (!multiSelectMode) selectedUris = emptySet() },
+                    label = { Text("☑️ چندتایی", fontSize = 11.sp) }
+                )
+                IconButton(onClick = onRequestPermissionOrScan, enabled = !isScanning) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "بروزرسانی دستی", tint = TealNeon)
                 }
             }
         }
 
+        // Batch Action Bar when Multi-Select is active
+        if (multiSelectMode && selectedUris.isNotEmpty()) {
+            item {
+                val chosen = library.filter { selectedUris.contains(it.uri.toString()) }
+                Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = TealDeep.copy(alpha = 0.25f))) {
+                    Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${JalaliDate.toPersianDigits(chosen.size)} انتخاب شد", fontWeight = FontWeight.Bold, color = TealNeon, fontSize = 12.sp)
+                        Spacer(Modifier.weight(1f))
+                        FilledTonalButton(onClick = { musicVm.addToQueueEnd(chosen); multiSelectMode = false; selectedUris = emptySet() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                            Text("+ صف", fontSize = 11.sp)
+                        }
+                        Button(onClick = { onAddTracksToPlaylist(chosen); multiSelectMode = false; selectedUris = emptySet() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                            Text("+ پلی‌لیست", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Full 8-Mode Sort Selector + Asc/Desc Toggle
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                item {
+                    FilledTonalButton(
+                        onClick = { musicVm.toggleSortDirection() },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(if (sortAsc) "↑ صعودی" else "↓ نزولی", fontSize = 11.sp, color = TealNeon, fontWeight = FontWeight.Bold)
+                    }
+                }
+                items(MusicSortOrder.entries) { order ->
+                    FilterChip(
+                        selected = sortOrder == order,
+                        onClick = { musicVm.setSortOrder(order) },
+                        label = { Text(order.label, fontSize = 11.sp) }
+                    )
+                }
+            }
+        }
+
+        // 8 Library & Smart Categories
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(
@@ -822,71 +910,87 @@ private fun MusicLibraryTab(
                         2 to "💿 آلبوم‌ها",
                         3 to "🎤 هنرمندان",
                         4 to "📂 پلی‌لیست‌ها",
-                        5 to "❤️ علاقه‌مندی‌ها"
+                        5 to "🔥 پربازدیدها",
+                        6 to "🕒 اخیر",
+                        7 to "❤️ علاقه‌مندی‌ها"
                     )
                 ) { (idx, lbl) ->
-                    FilterChip(
-                        selected = category == idx,
-                        onClick = { category = idx; selectedGroup = null },
-                        label = { Text(lbl, fontSize = 11.sp) }
-                    )
+                    FilterChip(selected = category == idx, onClick = { category = idx; selectedGroup = null }, label = { Text(lbl, fontSize = 11.sp) })
                 }
             }
         }
 
         if (selectedGroup != null) {
             item {
-                FilledTonalButton(onClick = { selectedGroup = null }) {
-                    Text("← بازگشت از «$selectedGroup»", fontSize = 12.sp)
-                }
+                FilledTonalButton(onClick = { selectedGroup = null }) { Text("← بازگشت از «$selectedGroup»", fontSize = 12.sp) }
             }
         }
 
         when {
-            category == 0 || selectedGroup != null -> {
+            category == 0 || category == 5 || category == 6 || category == 7 || selectedGroup != null -> {
                 val tracksToShow = when {
-                    selectedGroup == null -> baseList
-                    category == 1 -> baseList.filter { it.folderName == selectedGroup }
-                    category == 2 -> baseList.filter { it.album == selectedGroup }
-                    category == 3 -> baseList.filter { it.artist == selectedGroup }
-                    category == 4 -> {
+                    selectedGroup != null && category == 1 -> baseList.filter { it.folderName == selectedGroup }
+                    selectedGroup != null && category == 2 -> baseList.filter { it.album == selectedGroup }
+                    selectedGroup != null && category == 3 -> baseList.filter { it.artist == selectedGroup }
+                    selectedGroup != null && category == 4 -> {
                         val uris = playlists[selectedGroup].orEmpty().toSet()
                         baseList.filter { uris.contains(it.uri.toString()) }
                     }
+                    category == 5 -> library.filter { (playCounts[it.uri.toString()] ?: 0) > 0 }.sortedByDescending { playCounts[it.uri.toString()] ?: 0 }
+                    category == 6 -> recentlyPlayed.mapNotNull { u -> library.find { it.uri.toString() == u } }
+                    category == 7 -> baseList.filter { favorites.contains(it.uri.toString()) }
                     else -> baseList
                 }
                 if (tracksToShow.isEmpty()) {
-                    item {
-                        Text("آهنگی در این بخش نیست. روی «اسکن موزیک گوشی» یا «+ انتخاب فایل مستقیم» بزنید.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    item { Text("آهنگی در این بخش نیست.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 } else {
-                    items(tracksToShow, key = { it.uri.toString() }) { t ->
+                    items(tracksToShow, key = { "${category}_${it.uri}" }) { t ->
                         val active = t.uri.toString() == currentTrackUri
+                        val isChecked = selectedUris.contains(t.uri.toString())
                         Card(
-                            onClick = { onPlayTrack(t, tracksToShow) },
+                            onClick = {
+                                if (multiSelectMode) {
+                                    val k = t.uri.toString()
+                                    selectedUris = if (selectedUris.contains(k)) selectedUris - k else selectedUris + k
+                                } else {
+                                    onPlayTrack(t, tracksToShow)
+                                }
+                            },
                             shape = RoundedCornerShape(18.dp),
                             colors = CardDefaults.cardColors(containerColor = if (active) TealDeep.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface)
                         ) {
                             Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    if (active) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
-                                    contentDescription = null,
-                                    tint = if (active) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
+                                if (multiSelectMode) {
+                                    Checkbox(checked = isChecked, onCheckedChange = {
+                                        val k = t.uri.toString()
+                                        selectedUris = if (selectedUris.contains(k)) selectedUris - k else selectedUris + k
+                                    })
+                                } else {
+                                    Icon(
+                                        if (active) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
+                                        null,
+                                        tint = if (active) TealNeon else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(t.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (active) TealNeon else MaterialTheme.colorScheme.onSurface)
-                                    Text("${t.artist} • ${formatDurationMs(t.durationMs)} • ${t.formatBadge}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    val plays = playCounts[t.uri.toString()] ?: 0
+                                    val playTag = if (plays > 0) " • ${JalaliDate.toPersianDigits(plays)} پخش" else ""
+                                    Text("${t.artist} • ${formatDurationMs(t.durationMs)}$playTag", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                 }
-                                IconButton(onClick = { onToggleFav(t) }, modifier = Modifier.size(32.dp)) {
+                                IconButton(onClick = { musicVm.playNextInQueue(t) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Rounded.QueuePlayNext, "پخش بعدی", Modifier.size(18.dp), tint = AmberWarm)
+                                }
+                                IconButton(onClick = { musicVm.toggleFavorite(t) }, modifier = Modifier.size(30.dp)) {
                                     Icon(
                                         if (favorites.contains(t.uri.toString())) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        null, Modifier.size(18.dp),
+                                        null, Modifier.size(17.dp),
                                         tint = if (favorites.contains(t.uri.toString())) RoseAlert else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = { onAddToPlaylist(t) }, modifier = Modifier.size(32.dp)) {
+                                IconButton(onClick = { onAddTracksToPlaylist(listOf(t)) }, modifier = Modifier.size(30.dp)) {
                                     Icon(Icons.Rounded.PlaylistAdd, null, Modifier.size(18.dp), tint = TealNeon)
                                 }
                             }
@@ -913,37 +1017,15 @@ private fun MusicLibraryTab(
                 }
             }
             category == 4 -> {
-                item {
-                    OutlinedButton(onClick = onCreatePlaylist, modifier = Modifier.fillMaxWidth()) {
-                        Text("+ ساخت پلی‌لیست جدید")
-                    }
-                }
+                item { OutlinedButton(onClick = onCreatePlaylist, modifier = Modifier.fillMaxWidth()) { Text("+ ساخت پلی‌لیست جدید") } }
                 items(playlists.entries.toList(), key = { it.key }) { (name, uris) ->
-                    Card(
-                        onClick = { selectedGroup = name },
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
+                    Card(onClick = { selectedGroup = name }, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("📂 $name", fontWeight = FontWeight.Bold)
                                 Text("${JalaliDate.toPersianDigits(uris.size)} آهنگ", style = MaterialTheme.typography.labelSmall, color = TealNeon)
                             }
-                            IconButton(onClick = { onDeletePlaylist(name) }) {
-                                Icon(Icons.Rounded.DeleteOutline, null, tint = RoseAlert)
-                            }
-                        }
-                    }
-                }
-            }
-            category == 5 -> {
-                val favTracks = baseList.filter { favorites.contains(it.uri.toString()) }
-                if (favTracks.isEmpty()) {
-                    item { Text("هنوز آهنگی را به علاقه‌مندی‌ها اضافه نکرده‌اید.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                } else {
-                    items(favTracks, key = { "fav_${it.uri}" }) { t ->
-                        GroupRowCard("❤️ ${t.title}", "${t.artist} • ${formatDurationMs(t.durationMs)}") {
-                            onPlayTrack(t, favTracks)
+                            IconButton(onClick = { musicVm.deletePlaylist(name) }) { Icon(Icons.Rounded.DeleteOutline, null, tint = RoseAlert) }
                         }
                     }
                 }
@@ -954,11 +1036,7 @@ private fun MusicLibraryTab(
 
 @Composable
 private fun GroupRowCard(title: String, subtitle: String, onClick: () -> Unit) {
-    Card(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
+    Card(onClick = onClick, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -974,9 +1052,9 @@ private fun LyricsAndQueueTab(
     playback: MusicPlaybackState,
     lyrics: List<LrcLine>,
     queue: List<AudioTrackItem>,
+    musicVm: MusicViewModel,
     onImportLrc: () -> Unit,
-    onEditLyrics: () -> Unit,
-    onPlayQueueIndex: (Int) -> Unit
+    onEditLyrics: () -> Unit
 ) {
     val activeLyricIdx = remember(lyrics, playback.positionMs) {
         if (lyrics.isEmpty() || lyrics.first().timeMs < 0L) -1
@@ -988,22 +1066,37 @@ private fun LyricsAndQueueTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
     ) {
+        // 3 Independent Musicolet-Style Multi-Queues
+        item {
+            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("🎶 صف‌های پخش مستقل (امضای Musicolet)", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(0 to "صف ۱ (اصلی)", 1 to "صف ۲ (تمرکز)", 2 to "صف ۳ (مسیر)").forEach { (slot, label) ->
+                            FilterChip(
+                                selected = playback.activeQueueSlot == slot,
+                                onClick = { musicVm.switchQueueSlot(slot) },
+                                label = { Text(label, fontSize = 11.sp) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("📝 متن آهنگ (پشتیبانی از LRC همگام)", style = MaterialTheme.typography.titleMedium)
+                        Text("📝 متن آهنگ (LRC همگام)", style = MaterialTheme.typography.titleMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            FilledTonalButton(onClick = onImportLrc, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                                Text("+ LRC", fontSize = 11.sp)
-                            }
-                            OutlinedButton(onClick = onEditLyrics, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                                Text("ویرایش", fontSize = 11.sp)
-                            }
+                            FilledTonalButton(onClick = onImportLrc, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("+ LRC", fontSize = 11.sp) }
+                            OutlinedButton(onClick = onEditLyrics, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("ویرایش", fontSize = 11.sp) }
                         }
                     }
                     if (lyrics.isEmpty()) {
-                        Text("برای این آهنگ متنی ثبت نشده. می‌توانید فایل .lrc وارد کنید یا متن را دستی بچسبانید.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("برای این آهنگ متنی ثبت نشده. فایل .lrc وارد کنید یا متن را بچسبانید.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             lyrics.forEachIndexed { idx, line ->
@@ -1021,21 +1114,29 @@ private fun LyricsAndQueueTab(
             }
         }
 
-        item { Text("🎶 صف پخش فعلی (${JalaliDate.toPersianDigits(queue.size)} آهنگ)", style = MaterialTheme.typography.titleMedium) }
+        item { Text("📋 ترتیب صف فعلی (${JalaliDate.toPersianDigits(queue.size)} آهنگ — قابل جابه‌جایی)", style = MaterialTheme.typography.titleMedium) }
         itemsIndexed(queue, key = { i, t -> "q_${i}_${t.uri}" }) { idx, t ->
             val active = t.uri == playback.currentTrack?.uri
             Card(
-                onClick = { onPlayQueueIndex(idx) },
+                onClick = { musicVm.playQueue(queue, idx) },
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = if (active) TealDeep.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface)
             ) {
-                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${JalaliDate.toPersianDigits(idx + 1)}.", fontWeight = FontWeight.Bold, color = TealNeon, modifier = Modifier.width(28.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${JalaliDate.toPersianDigits(idx + 1)}.", fontWeight = FontWeight.Bold, color = TealNeon, modifier = Modifier.width(26.dp))
                     Column(Modifier.weight(1f)) {
                         Text(t.title, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(t.artist, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(t.artist, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
-                    Text(formatDurationMs(t.durationMs), style = MaterialTheme.typography.labelSmall)
+                    IconButton(onClick = { musicVm.moveQueueItem(idx, idx - 1) }, enabled = idx > 0, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.KeyboardArrowUp, "بالا", Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = { musicVm.moveQueueItem(idx, idx + 1) }, enabled = idx < queue.lastIndex, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, "پایین", Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = { musicVm.removeQueueItem(idx) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, "حذف", Modifier.size(16.dp), tint = RoseAlert)
+                    }
                 }
             }
         }

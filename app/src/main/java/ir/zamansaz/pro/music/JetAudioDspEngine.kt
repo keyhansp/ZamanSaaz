@@ -10,14 +10,10 @@ import android.os.Build
 import kotlin.math.abs
 
 /**
- * Hardware-accelerated jetAudio-class Audio DSP Engine:
- * - True 20-Band Graphic Equalizer (via DynamicsProcessing on Android 9+, fallback Equalizer on Android 8)
- * - X-Bass (BassBoost)
- * - X-Wide 3D Stereo (Virtualizer)
- * - Crystalizer (High-frequency harmonic brilliance shelf via Post-EQ)
- * - AGC / Auto Gain & Limiter (Multiband Compressor + LoudnessEnhancer)
- * - 7-Room Reverb (PresetReverb)
- * - True L/R Stereo Balance (channel gain dB)
+ * Hardware-accelerated Audiophile DSP Engine (jetAudio + Poweramp):
+ * - True 20-Band Graphic Equalizer + Preamp (±12 dB) + Independent Bass/Treble Tone Controls
+ * - X-Bass (BassBoost), X-Wide 3D Stereo (Virtualizer), Crystalizer (Post-EQ Hi-Res Sparkle)
+ * - AGC / Multiband Limiter (Zero Distortion), Loudness Boost, 7-Room Reverb, True L/R Stereo Balance
  */
 class JetAudioDspEngine {
     private var sessionId: Int = 0
@@ -29,6 +25,9 @@ class JetAudioDspEngine {
     private var loudness: LoudnessEnhancer? = null
 
     private var masterEnabled: Boolean = true
+    private var preampDb: Float = 0f            // -12f..+12f (Poweramp Preamp)
+    private var toneBassDb: Float = 0f          // -10f..+10f (Poweramp Bass Knob)
+    private var toneTrebleDb: Float = 0f        // -10f..+10f (Poweramp Treble Knob)
     private var bandGainsDb: FloatArray = FloatArray(20) { 0f }
     private var xBassStrength: Int = 0          // 0..1000
     private var xWideStrength: Int = 0          // 0..1000
@@ -36,7 +35,7 @@ class JetAudioDspEngine {
     private var agcEnabled: Boolean = false
     private var loudnessMb: Int = 0             // 0..1200 mB
     private var reverbRoom: ReverbRoom = ReverbRoom.NONE
-    private var stereoBalance: Float = 0f       // -1f (Left) .. 0f (Center) .. +1f (Right)
+    private var stereoBalance: Float = 0f       // -1f (Left) .. 0f .. +1f (Right)
 
     fun attachToSession(audioSessionId: Int) {
         if (audioSessionId <= 0 || audioSessionId == sessionId) return
@@ -48,17 +47,16 @@ class JetAudioDspEngine {
                 val cfg = DynamicsProcessing.Config.Builder(
                     DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
                     2,
-                    true, 20,   // Pre-EQ: 20 bands!
+                    true, 20,   // Pre-EQ: 20 bands
                     true, 4,    // Multiband Compressor (AGC)
-                    true, 6,    // Post-EQ: Crystalizer brilliance
-                    true        // Limiter (zero clipping)
+                    true, 6,    // Post-EQ: Crystalizer + Tone
+                    true        // Peak Limiter
                 ).build()
                 dynamics = DynamicsProcessing(0, audioSessionId, cfg).apply {
                     for (b in 0 until 20) {
-                        val eqBand = DynamicsProcessing.EqBand(true, JetAudioPresets.frequenciesHz[b].toFloat(), 0f)
-                        setPreEqBandAllChannelsTo(b, eqBand)
+                        setPreEqBandAllChannelsTo(b, DynamicsProcessing.EqBand(true, JetAudioPresets.frequenciesHz[b].toFloat(), 0f))
                     }
-                    val postFreqs = floatArrayOf(120f, 500f, 2000f, 5000f, 10000f, 15000f)
+                    val postFreqs = floatArrayOf(90f, 250f, 2000f, 5000f, 10000f, 15000f)
                     for (b in postFreqs.indices) {
                         setPostEqBandAllChannelsTo(b, DynamicsProcessing.EqBand(true, postFreqs[b], 0f))
                     }
@@ -70,43 +68,31 @@ class JetAudioDspEngine {
         }
 
         if (dynamics == null) {
-            try {
-                legacyEq = Equalizer(0, audioSessionId).apply { enabled = masterEnabled }
-            } catch (_: Exception) {
-                legacyEq = null
-            }
+            try { legacyEq = Equalizer(0, audioSessionId).apply { enabled = masterEnabled } } catch (_: Exception) {}
         }
-
-        try {
-            bassBoost = BassBoost(0, audioSessionId).apply { enabled = masterEnabled && xBassStrength > 0 }
-        } catch (_: Exception) {
-            bassBoost = null
-        }
-
-        try {
-            virtualizer = Virtualizer(0, audioSessionId).apply { enabled = masterEnabled && xWideStrength > 0 }
-        } catch (_: Exception) {
-            virtualizer = null
-        }
-
-        try {
-            reverb = PresetReverb(0, audioSessionId).apply { enabled = masterEnabled && reverbRoom != ReverbRoom.NONE }
-        } catch (_: Exception) {
-            reverb = null
-        }
-
-        try {
-            loudness = LoudnessEnhancer(audioSessionId).apply { enabled = masterEnabled && (loudnessMb > 0 || agcEnabled) }
-        } catch (_: Exception) {
-            loudness = null
-        }
+        try { bassBoost = BassBoost(0, audioSessionId).apply { enabled = masterEnabled && xBassStrength > 0 } } catch (_: Exception) {}
+        try { virtualizer = Virtualizer(0, audioSessionId).apply { enabled = masterEnabled && xWideStrength > 0 } } catch (_: Exception) {}
+        try { reverb = PresetReverb(0, audioSessionId).apply { enabled = masterEnabled && reverbRoom != ReverbRoom.NONE } } catch (_: Exception) {}
+        try { loudness = LoudnessEnhancer(audioSessionId).apply { enabled = masterEnabled && (loudnessMb > 0 || agcEnabled) } } catch (_: Exception) {}
 
         applyAll()
     }
 
-    fun setMasterEnabled(enabled: Boolean) {
-        masterEnabled = enabled
-        applyAll()
+    fun setMasterEnabled(enabled: Boolean) { masterEnabled = enabled; applyAll() }
+
+    fun setPreampDb(db: Float) {
+        preampDb = db.coerceIn(-12f, 12f)
+        applyBalanceAndPreamp()
+    }
+
+    fun setToneBass(db: Float) {
+        toneBassDb = db.coerceIn(-10f, 10f)
+        applyCrystalizerToneAndAgc()
+    }
+
+    fun setToneTreble(db: Float) {
+        toneTrebleDb = db.coerceIn(-10f, 10f)
+        applyCrystalizerToneAndAgc()
     }
 
     fun setBandGain(bandIndex: Int, gainDb: Float) {
@@ -129,8 +115,7 @@ class JetAudioDspEngine {
                 it.enabled = masterEnabled && xBassStrength > 0
                 if (it.strengthSupported) it.setStrength(xBassStrength.toShort())
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
     fun setXWide(strength: Int) {
@@ -140,24 +125,12 @@ class JetAudioDspEngine {
                 it.enabled = masterEnabled && xWideStrength > 0
                 if (it.strengthSupported) it.setStrength(xWideStrength.toShort())
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
-    fun setCrystalizer(percent: Int) {
-        crystalizerPercent = percent.coerceIn(0, 100)
-        applyCrystalizerAndAgc()
-    }
-
-    fun setAgcEnabled(enabled: Boolean) {
-        agcEnabled = enabled
-        applyCrystalizerAndAgc()
-    }
-
-    fun setLoudnessBoost(milliBels: Int) {
-        loudnessMb = milliBels.coerceIn(0, 1200)
-        applyCrystalizerAndAgc()
-    }
+    fun setCrystalizer(percent: Int) { crystalizerPercent = percent.coerceIn(0, 100); applyCrystalizerToneAndAgc() }
+    fun setAgcEnabled(enabled: Boolean) { agcEnabled = enabled; applyCrystalizerToneAndAgc() }
+    fun setLoudnessBoost(milliBels: Int) { loudnessMb = milliBels.coerceIn(0, 1200); applyCrystalizerToneAndAgc() }
 
     fun setReverb(room: ReverbRoom) {
         reverbRoom = room
@@ -166,22 +139,24 @@ class JetAudioDspEngine {
                 it.enabled = masterEnabled && room != ReverbRoom.NONE
                 it.preset = room.code
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
     fun setStereoBalance(balance: Float) {
         stereoBalance = balance.coerceIn(-1f, 1f)
+        applyBalanceAndPreamp()
+    }
+
+    private fun applyBalanceAndPreamp() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 dynamics?.let { dp ->
-                    val leftDb = if (stereoBalance > 0f) -24f * stereoBalance else 0f
-                    val rightDb = if (stereoBalance < 0f) -24f * abs(stereoBalance) else 0f
+                    val leftDb = preampDb + if (stereoBalance > 0f) -24f * stereoBalance else 0f
+                    val rightDb = preampDb + if (stereoBalance < 0f) -24f * abs(stereoBalance) else 0f
                     dp.setInputGainbyChannel(0, if (masterEnabled) leftDb else 0f)
                     dp.setInputGainbyChannel(1, if (masterEnabled) rightDb else 0f)
                 }
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) {}
         }
     }
 
@@ -190,8 +165,8 @@ class JetAudioDspEngine {
         setXBass(xBassStrength)
         setXWide(xWideStrength)
         setReverb(reverbRoom)
-        applyCrystalizerAndAgc()
-        setStereoBalance(stereoBalance)
+        applyCrystalizerToneAndAgc()
+        applyBalanceAndPreamp()
     }
 
     private fun applyEqualizer() {
@@ -201,15 +176,11 @@ class JetAudioDspEngine {
                     dp.enabled = masterEnabled
                     for (b in 0 until 20) {
                         val gain = if (masterEnabled) bandGainsDb[b] else 0f
-                        dp.setPreEqBandAllChannelsTo(
-                            b,
-                            DynamicsProcessing.EqBand(true, JetAudioPresets.frequenciesHz[b].toFloat(), gain)
-                        )
+                        dp.setPreEqBandAllChannelsTo(b, DynamicsProcessing.EqBand(true, JetAudioPresets.frequenciesHz[b].toFloat(), gain))
                     }
                     return
                 }
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) {}
         }
         try {
             legacyEq?.let { eq ->
@@ -224,22 +195,25 @@ class JetAudioDspEngine {
                     eq.setBandLevel(b.toShort(), targetMb.toShort())
                 }
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
-    private fun applyCrystalizerAndAgc() {
+    private fun applyCrystalizerToneAndAgc() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 dynamics?.let { dp ->
                     val ratio = crystalizerPercent / 100f
-                    val postFreqs = floatArrayOf(120f, 500f, 2000f, 5000f, 10000f, 15000f)
-                    val postBoosts = floatArrayOf(1.2f * ratio, 0f, 1.0f * ratio, 2.8f * ratio, 4.5f * ratio, 5.5f * ratio)
+                    val postFreqs = floatArrayOf(90f, 250f, 2000f, 5000f, 10000f, 15000f)
+                    val postBoosts = floatArrayOf(
+                        (toneBassDb + 1.2f * ratio).coerceIn(-12f, 12f),
+                        (toneBassDb * 0.45f).coerceIn(-12f, 12f),
+                        (1.0f * ratio).coerceIn(-12f, 12f),
+                        (toneTrebleDb * 0.45f + 2.8f * ratio).coerceIn(-12f, 12f),
+                        (toneTrebleDb + 4.5f * ratio).coerceIn(-12f, 12f),
+                        (toneTrebleDb + 5.5f * ratio).coerceIn(-12f, 12f)
+                    )
                     for (i in postFreqs.indices) {
-                        dp.setPostEqBandAllChannelsTo(
-                            i,
-                            DynamicsProcessing.EqBand(true, postFreqs[i], if (masterEnabled) postBoosts[i] else 0f)
-                        )
+                        dp.setPostEqBandAllChannelsTo(i, DynamicsProcessing.EqBand(true, postFreqs[i], if (masterEnabled) postBoosts[i] else 0f))
                     }
                     val limiter = DynamicsProcessing.Limiter(
                         true,
@@ -253,8 +227,7 @@ class JetAudioDspEngine {
                     )
                     dp.setLimiterAllChannelsTo(limiter)
                 }
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) {}
         }
 
         try {
@@ -263,8 +236,7 @@ class JetAudioDspEngine {
                 le.enabled = masterEnabled && target > 0
                 le.setTargetGain(target.coerceAtMost(1500))
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
     fun release() {
@@ -274,12 +246,7 @@ class JetAudioDspEngine {
         try { virtualizer?.release() } catch (_: Exception) {}
         try { reverb?.release() } catch (_: Exception) {}
         try { loudness?.release() } catch (_: Exception) {}
-        dynamics = null
-        legacyEq = null
-        bassBoost = null
-        virtualizer = null
-        reverb = null
-        loudness = null
+        dynamics = null; legacyEq = null; bassBoost = null; virtualizer = null; reverb = null; loudness = null
         sessionId = 0
     }
 }

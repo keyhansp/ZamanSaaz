@@ -14,7 +14,8 @@ data class AudioTrackItem(
     val sizeBytes: Long,
     val mimeType: String,
     val bitrateKbps: Int = 0,
-    val sampleRateHz: Int = 0
+    val sampleRateHz: Int = 0,
+    val dateAddedSec: Long = 0L
 ) {
     val formatBadge: String
         get() = when {
@@ -26,6 +27,23 @@ data class AudioTrackItem(
             else -> "MP3"
         }
 }
+
+enum class MusicSortOrder(val label: String) {
+    DATE_ADDED("جدیدترین"),
+    TITLE("نام آهنگ"),
+    ARTIST("نام هنرمند"),
+    ALBUM("نام آلبوم"),
+    DURATION("مدت زمان"),
+    SIZE("حجم فایل"),
+    FOLDER("نام پوشه"),
+    MOST_PLAYED("پربازدیدترین")
+}
+
+data class AudioBookmark(
+    val id: Long = System.currentTimeMillis(),
+    val positionMs: Long,
+    val note: String
+)
 
 enum class MusicRepeatMode(val label: String) {
     OFF("تکرار خاموش"),
@@ -84,7 +102,6 @@ object LrcParser {
 data class EqPreset20(val name: String, val gainsDb: List<Float>)
 
 object JetAudioPresets {
-    // 20-Band Graphic Equalizer ISO Center Frequencies (Hz) matching jetAudio Plus
     val frequenciesHz = intArrayOf(
         31, 45, 62, 90, 125, 180, 250, 355, 500, 710,
         1000, 1400, 2000, 2800, 4000, 5600, 8000, 11200, 14000, 16000
@@ -96,7 +113,6 @@ object JetAudioPresets {
     )
 
     private fun curve(vararg vals: Float): List<Float> {
-        // Interpolate a 5-point or 10-point audiophile curve smoothly across all 20 bands
         if (vals.size == 20) return vals.toList()
         return List(20) { i ->
             val pos = i.toFloat() * (vals.size - 1) / 19f
@@ -107,7 +123,6 @@ object JetAudioPresets {
         }
     }
 
-    // All 32 Authentic jetAudio Presets (Free & Unlocked)
     val all32: List<EqPreset20> = listOf(
         EqPreset20("تخت (Flat)", curve(0f, 0f, 0f, 0f, 0f)),
         EqPreset20("راک (Rock)", curve(5f, 3.5f, -1f, 3f, 5.5f)),
