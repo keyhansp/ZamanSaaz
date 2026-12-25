@@ -235,8 +235,7 @@ fun CalendarScreen(vm: PlannerViewModel) {
                                     Text("مناسبت خاصی ثبت نشده است.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 } else {
                                     selectedInfo.occasions.forEach { occ ->
-                                        Text("• ${occ.title}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (occ.isHoliday) RoseAlert else AmberWarm)
-                                    }
+Text("• $occ", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (selectedInfo.isOfficialHoliday) RoseAlert else AmberWarm)                                    }
                                 }
                                 if (freshStartMsg != null) {
                                     Text(freshStartMsg, fontSize = 11.sp, color = TealNeon)
