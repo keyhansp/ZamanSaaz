@@ -1571,7 +1571,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application), 
         val p = exoPlayer ?: return
         val curPos = p.currentPosition
         val wasPlaying = p.isPlaying
-        p.setMediaItems(newList.map { buildMediaItem(it) }, 0, curPos)
+p.setMediaItems(newList.map { toMediaItem(it) }, 0, curPos)
         p.prepare()
         if (wasPlaying) p.play()
         _toastMsg.value = "🎲 Queue re-shuffled (${newList.size} tracks)"
