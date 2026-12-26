@@ -810,7 +810,7 @@ private fun OfficeWordEditor(
 ) {
     var previewMode by remember { mutableStateOf(false) }
     var showFindDialog by remember { mutableStateOf(false) }
-    val words = remember(doc.content) { doc.content.trim().split(Regex("\s+")).filter { it.isNotEmpty() }.size }
+    val words = remember(doc.content) { doc.content.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }.size }
     val chars = doc.content.length
 
     Column(Modifier.fillMaxSize()) {

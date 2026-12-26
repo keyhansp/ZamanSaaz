@@ -565,10 +565,10 @@ $wbRelsBuilder</Relationships>"""
         return out
     }
 
-    private fun parseArithmetic(expr: String): Double {
-        val s = expr.replace(" ", "")
-        var pos = 0
-        fun peek(): Char = if (pos < s.length) s[pos] else '\u0000'
+    private class ArithParser(private val s: String) {
+        private var pos = 0
+        private fun peek(): Char = if (pos < s.length) s[pos] else '\u0000'
+
         fun parseExpr(): Double {
             var x = parseTerm()
             while (true) {
@@ -579,7 +579,8 @@ $wbRelsBuilder</Relationships>"""
                 }
             }
         }
-        fun parseTerm(): Double {
+
+        private fun parseTerm(): Double {
             var x = parseFactor()
             while (true) {
                 x = when (peek()) {
@@ -593,7 +594,8 @@ $wbRelsBuilder</Relationships>"""
                 }
             }
         }
-        fun parseFactor(): Double {
+
+        private fun parseFactor(): Double {
             if (peek() == '+') { pos++; return parseFactor() }
             if (peek() == '-') { pos++; return -parseFactor() }
             if (peek() == '(') {
@@ -606,8 +608,9 @@ $wbRelsBuilder</Relationships>"""
             while (pos < s.length && (s[pos].isDigit() || s[pos] == '.')) pos++
             return s.substring(start, pos).toDoubleOrNull() ?: 0.0
         }
-        return parseExpr()
     }
+
+    private fun parseArithmetic(expr: String): Double = ArithParser(expr.replace(" ", "")).parseExpr()
 
     // ═══════════════════════════════════════════════════════════════════════
     // 3. POWERPOINT (.pptx) — Reader & Full Standard OOXML Writer

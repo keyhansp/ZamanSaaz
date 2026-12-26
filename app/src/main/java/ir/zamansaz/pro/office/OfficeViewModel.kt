@@ -431,7 +431,7 @@ class OfficeViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val shareDir = File(ctx.cacheDir, "shared_office").apply { mkdirs() }
-                val safeName = doc.title.replace(Regex("[^a-zA-Z0-9._\-\u0600-\u06FF ]"), "_").ifBlank { "zurvan_doc.${doc.type.ext}" }
+                val safeName = doc.title.replace(Regex("""[^a-zA-Z0-9._\-\u0600-\u06FF ]"""), "_").ifBlank { "zurvan_doc.${doc.type.ext}" }
                 val file = File(shareDir, safeName)
                 FileOutputStream(file).use { out ->
                     when (doc) {
