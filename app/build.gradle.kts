@@ -13,8 +13,8 @@ android {
         applicationId = "ir.zamansaz.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "26.0.0-ZURVANVPNULTRA"
+        versionCode = 31
+        versionName = "27.0.0-ZURVANOFFICEPRO"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -49,6 +49,31 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+    }
+}
+
+// Auto-download official sing-box 1.13.14 libbox.aar if missing (works even if GitHub Actions uses an older workflow file)
+val libboxAarFile = file("libs/libbox.aar")
+if (!libboxAarFile.exists() || libboxAarFile.length() < 1_000_000L) {
+    libboxAarFile.parentFile.mkdirs()
+    val aarUrl = "https://jitpack.io/com/github/singbox-android/libbox/1.13.14/libbox-1.13.14.aar"
+    println("Downloading sing-box 1.13.14 libbox.aar from $aarUrl ...")
+    val conn = (java.net.URI(aarUrl).toURL().openConnection() as java.net.HttpURLConnection).apply {
+        instanceFollowRedirects = true
+        connectTimeout = 30_000
+        readTimeout = 120_000
+        setRequestProperty("User-Agent", "Zurvan-Gradle-Build/1.0")
+    }
+    try {
+        if (conn.responseCode !in 200..299) {
+            throw GradleException("Failed to download libbox.aar: HTTP ${conn.responseCode}")
+        }
+        conn.inputStream.use { input ->
+            libboxAarFile.outputStream().use { output -> input.copyTo(output) }
+        }
+        println("Downloaded libbox.aar (${libboxAarFile.length()} bytes)")
+    } finally {
+        conn.disconnect()
     }
 }
 

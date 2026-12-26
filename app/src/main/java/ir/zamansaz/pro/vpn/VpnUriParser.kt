@@ -382,8 +382,7 @@ object VpnUriParser {
     }
 
     fun decodeBase64Flexible(input: String): String? {
-        val clean = input.trim().replace("
-", "").replace("", "").replace(" ", "")
+        val clean = input.trim().replace("\n", "").replace("\r", "").replace(" ", "")
         if (clean.isEmpty()) return null
         val padded = when (clean.length % 4) {
             2 -> "$clean=="

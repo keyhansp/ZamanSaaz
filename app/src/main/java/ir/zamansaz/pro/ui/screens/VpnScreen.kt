@@ -582,8 +582,7 @@ fun ZurvanVpnFullScreen(
             confirmButton = {
                 Button(onClick = {
                     val trimmed = input.trim()
-                    if (trimmed.startsWith("http", ignoreCase = true) && !trimmed.contains("
-")) {
+                    if (trimmed.startsWith("http", ignoreCase = true) && !trimmed.contains("\n")) {
                         vpnVm.importFromSubscriptionUrl(trimmed)
                     } else {
                         vpnVm.importFromText(trimmed)
