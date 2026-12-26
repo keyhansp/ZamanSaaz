@@ -13,8 +13,8 @@ android {
         applicationId = "ir.zamansaz.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "22.0.0-ZURVANPLAYER"
+        versionCode = 30
+        versionName = "26.0.0-ZURVANVPNULTRA"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -45,6 +45,11 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {
@@ -86,4 +91,10 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+
+    // Official sing-box 1.13.14 Native Core (downloaded automatically in GitHub Actions)
+    implementation(files("libs/libbox.aar"))
+
+    // Lightweight pure-Java QR Code generator & decoder (offline, zero native bloat)
+    implementation("com.google.zxing:core:3.5.3")
 }

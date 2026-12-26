@@ -172,7 +172,7 @@ private fun MusicScreenContent(
     val pickAudioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             musicVm.importDirectAudioUris(uris)
-            subTab = 0
+            onOpenFullScreenPlayer()
         }
     }
 
@@ -505,126 +505,12 @@ private fun MusicScreenContent(
 
     // Car / Driving Mode Full-Screen OLED Safe UI
     if (showCarMode) {
-        val carTrack = playback.currentTrack
-        val isCarFav = carTrack?.uri?.toString()?.let { favorites.contains(it) } == true
-        Dialog(
-            onDismissRequest = { showCarMode = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = Color.Black
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("🚗 DRIVING MODE", color = TealNeon, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                            FilledTonalButton(onClick = { showCarMode = false }) {
-                                Text("✕ Exit", fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(210.dp)
-                                    .clip(RoundedCornerShape(28.dp))
-                                    .background(Color(0xFF14181F)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val bmp = playback.currentAlbumArt
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "Album Art",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
-                                    )
-                                } else {
-                                    Icon(Icons.Rounded.Album, null, tint = TealNeon, modifier = Modifier.size(84.dp))
-                                }
-                            }
-                            Text(
-                                text = carTrack?.title ?: "No Track Playing",
-                                color = Color.White,
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = carTrack?.artist ?: "Zurvan Sonic Ultra",
-                                color = Color(0xFFB0BEC5),
-                                fontSize = 16.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilledTonalIconButton(
-                                onClick = { musicVm.prevTrack() },
-                                modifier = Modifier.size(74.dp)
-                            ) {
-                                Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(42.dp))
-                            }
-                            FilledIconButton(
-                                onClick = { musicVm.togglePlayPause() },
-                                modifier = Modifier.size(96.dp),
-                                colors = IconButtonDefaults.filledIconButtonColors(containerColor = TealDeep, contentColor = Color.White)
-                            ) {
-                                Icon(
-                                    if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    "Play/Pause",
-                                    Modifier.size(54.dp)
-                                )
-                            }
-                            FilledTonalIconButton(
-                                onClick = { musicVm.nextTrack() },
-                                modifier = Modifier.size(74.dp)
-                            ) {
-                                Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(42.dp))
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            FilledTonalButton(
-                                onClick = { carTrack?.let { musicVm.toggleFavorite(it) } },
-                                modifier = Modifier.height(54.dp).weight(1f)
-                            ) {
-                                Text(if (isCarFav) "❤️ Favorited" else "🤍 Favorite", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            FilledTonalButton(
-                                onClick = { musicVm.toggleShuffle() },
-                                modifier = Modifier.height(54.dp).weight(1f)
-                            ) {
-                                Text(if (playback.shuffleEnabled) "🔀 Shuffle ON" else "🔀 Shuffle OFF", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        ZurvanCarModeDialog(
+            playback = playback,
+            favorites = favorites,
+            musicVm = musicVm,
+            onDismiss = { showCarMode = false }
+        )
     }
 
     // Save Custom EQ Preset Dialog
@@ -752,6 +638,139 @@ private fun MusicScreenContent(
     }
 }
 
+@Composable
+private fun ZurvanCarModeDialog(
+    playback: MusicPlaybackState,
+    favorites: Set<String>,
+    musicVm: MusicViewModel,
+    onDismiss: () -> Unit
+) {
+    val carTrack = playback.currentTrack
+    val isCarFav = carTrack?.uri?.toString()?.let { favorites.contains(it) } == true
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = Color.Black
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🚗 DRIVING MODE", color = TealNeon, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                        FilledTonalButton(onClick = onDismiss) {
+                            Text("✕ Exit", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(210.dp)
+                                .clip(RoundedCornerShape(28.dp))
+                                .background(Color(0xFF14181F)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val bmp = playback.currentAlbumArt
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Album Art",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Album, null, tint = TealNeon, modifier = Modifier.size(84.dp))
+                            }
+                        }
+                        Text(
+                            text = carTrack?.title ?: "No Track Playing",
+                            color = Color.White,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = carTrack?.artist ?: "Zurvan Sonic Ultra",
+                            color = Color(0xFFB0BEC5),
+                            fontSize = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = { musicVm.prevTrack() },
+                            modifier = Modifier.size(74.dp)
+                        ) {
+                            Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(42.dp))
+                        }
+                        FilledIconButton(
+                            onClick = { musicVm.togglePlayPause() },
+                            modifier = Modifier.size(96.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = TealDeep, contentColor = Color.White)
+                        ) {
+                            Icon(
+                                if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                "Play/Pause",
+                                Modifier.size(54.dp)
+                            )
+                        }
+                        FilledTonalIconButton(
+                            onClick = { musicVm.nextTrack() },
+                            modifier = Modifier.size(74.dp)
+                        ) {
+                            Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(42.dp))
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        FilledTonalButton(
+                            onClick = { carTrack?.let { musicVm.toggleFavorite(it) } },
+                            modifier = Modifier.height(54.dp).weight(1f)
+                        ) {
+                            Text(if (isCarFav) "❤️ Favorited" else "🤍 Favorite", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        FilledTonalButton(
+                            onClick = { musicVm.toggleShuffle() },
+                            modifier = Modifier.height(54.dp).weight(1f)
+                        ) {
+                            Text(if (playback.shuffleEnabled) "🔀 Shuffle ON" else "🔀 Shuffle OFF", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ZurvanFullScreenMusicPlayer(
@@ -780,7 +799,77 @@ fun ZurvanFullScreenMusicPlayer(
         var showBookmarkDialog by remember { mutableStateOf(false) }
         var showInfoDialog by remember { mutableStateOf(false) }
         var showPlaylistDialog by remember { mutableStateOf(false) }
+        var showCarMode by remember { mutableStateOf(false) }
         var dragAccum by remember { mutableFloatStateOf(0f) }
+        val context = LocalContext.current
+        val view = LocalView.current
+        var pendingTagWrite by remember { mutableStateOf<Pair<AudioTrackItem, Triple<String, String, String>>?>(null) }
+        var pendingDeleteTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
+
+        val pickDirectAudioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) musicVm.importDirectAudioUris(uris)
+        }
+        val writeTagLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+            val pending = pendingTagWrite
+            if (res.resultCode == Activity.RESULT_OK && pending != null) {
+                val (trk, vals) = pending
+                musicVm.updateTrackTags(trk, vals.first, vals.second, vals.third)
+            }
+            pendingTagWrite = null
+        }
+        val deleteAudioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+            val target = pendingDeleteTrack
+            if (res.resultCode == Activity.RESULT_OK && target != null) {
+                musicVm.removeDeletedTrack(target)
+            }
+            pendingDeleteTrack = null
+        }
+
+        fun saveTagsInPlayer(t: AudioTrackItem, title: String, artist: String, album: String) {
+            musicVm.updateTrackTags(t, title, artist, album) { status ->
+                if (status == TagWriteStatus.NEEDS_WRITE_PERMISSION && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        pendingTagWrite = t to Triple(title, artist, album)
+                        val pi = MediaStore.createWriteRequest(context.contentResolver, listOf(t.uri))
+                        writeTagLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                    } catch (_: Exception) {
+                        pendingTagWrite = null
+                    }
+                }
+            }
+        }
+
+        fun shareTrackInPlayer(t: AudioTrackItem) {
+            try {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = t.mimeType.ifBlank { "audio/*" }
+                    putExtra(Intent.EXTRA_STREAM, t.uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "${t.artist} - ${t.title}")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(send, "Share Audio"))
+            } catch (_: Exception) {}
+        }
+
+        fun deleteTrackInPlayer(t: AudioTrackItem) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    pendingDeleteTrack = t
+                    val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(t.uri))
+                    deleteAudioLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                } else {
+                    val rows = context.contentResolver.delete(t.uri, null, null)
+                    if (rows > 0) musicVm.removeDeletedTrack(t)
+                }
+            } catch (_: Exception) {
+                pendingDeleteTrack = null
+            }
+        }
+
+        DisposableEffect(playback.keepScreenOn, playback.isPlaying, showCarMode) {
+            view.keepScreenOn = showCarMode || (playback.keepScreenOn && playback.isPlaying)
+            onDispose { view.keepScreenOn = false }
+        }
 
         val accentColor = remember(playback.currentAlbumArt) {
             playback.currentAlbumArt?.let { extractDominantColor(it) } ?: TealDeep
@@ -791,7 +880,7 @@ fun ZurvanFullScreenMusicPlayer(
         }
 
         BackHandler(enabled = true) {
-            onCloseToLibrary()
+            if (showCarMode) showCarMode = false else onCloseToLibrary()
         }
 
         // True Edge-to-Edge Fullscreen Zurvan Canvas (Hides TopAppBar, Tabs & Bottom NavigationBar)
@@ -905,6 +994,9 @@ fun ZurvanFullScreenMusicPlayer(
                             IconButton(onClick = { showBookmarkDialog = true }, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Rounded.BookmarkAdd, "Bookmark", tint = if (bookmarks.isNotEmpty()) TealNeon else Color.White.copy(alpha = 0.88f), modifier = Modifier.size(21.dp))
                             }
+                            IconButton(onClick = { showCarMode = true }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.DirectionsCar, "Driving Mode", tint = TealNeon, modifier = Modifier.size(21.dp))
+                            }
                             IconButton(onClick = { showInfoDialog = true }, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Rounded.Info, "Audio Info", tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(21.dp))
                             }
@@ -967,7 +1059,23 @@ fun ZurvanFullScreenMusicPlayer(
                                     .background(Brush.linearGradient(listOf(TealDeep.copy(alpha = 0.55f), Color(0xFF0D141D)))),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.Album, null, tint = TealNeon.copy(alpha = 0.85f), modifier = Modifier.size(92.dp))
+                                if (track == null) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.padding(16.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Album, null, tint = TealNeon.copy(alpha = 0.85f), modifier = Modifier.size(76.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(onClick = onCloseToLibrary) { Text("Library", fontSize = 12.sp) }
+                                            FilledTonalButton(onClick = { pickDirectAudioLauncher.launch(arrayOf("audio/*")) }) {
+                                                Text("Open File", fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Icon(Icons.Rounded.Album, null, tint = TealNeon.copy(alpha = 0.85f), modifier = Modifier.size(92.dp))
+                                }
                             }
                         }
                     }
@@ -1162,18 +1270,70 @@ fun ZurvanFullScreenMusicPlayer(
             }
         }
 
+        if (showCarMode) {
+            ZurvanCarModeDialog(
+                playback = playback,
+                favorites = favorites,
+                musicVm = musicVm,
+                onDismiss = { showCarMode = false }
+            )
+        }
+
+        // ─── Full Dual Sleep Timer (Time + Custom up to 1440m + Stop After N Songs) ───
         if (showSleepDialog) {
+            var customMin by remember { mutableStateOf("45") }
             AlertDialog(
                 onDismissRequest = { showSleepDialog = false },
-                title = { Text("Sleep Timer") },
+                title = { Text("🌙 Dual Sleep Timer") },
                 text = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "1h").forEach { (m, lbl) ->
-                            FilledTonalButton(
-                                onClick = { musicVm.setSleepTimerMinutes(m); showSleepDialog = false },
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (playback.sleepRemainingSec > 0) {
+                            Text(
+                                "Active: ${playback.sleepRemainingSec / 60}m ${playback.sleepRemainingSec % 60}s remaining",
+                                fontSize = 12.sp,
+                                color = AmberWarm,
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else if (playback.sleepSongsRemaining > 0) {
+                            Text(
+                                "Active: Stop after ${playback.sleepSongsRemaining} song(s)",
+                                fontSize = 12.sp,
+                                color = AmberWarm,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text("Mode 1 — Stop by Time (with fade-out):", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "1h", 120 to "2h").forEach { (m, lbl) ->
+                                FilledTonalButton(
+                                    onClick = { musicVm.setSleepTimerMinutes(m); showSleepDialog = false },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
+                                ) { Text(lbl, fontSize = 10.sp, maxLines = 1) }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = customMin,
+                                onValueChange = { customMin = it.filter { c -> c.isDigit() } },
+                                label = { Text("Custom minutes (1–1440)") },
                                 modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
-                            ) { Text(lbl, fontSize = 11.sp) }
+                                singleLine = true
+                            )
+                            Button(onClick = {
+                                musicVm.setSleepTimerMinutes(customMin.toIntOrNull() ?: 30)
+                                showSleepDialog = false
+                            }) { Text("Set") }
+                        }
+                        Text("Mode 2 — Stop after N songs:", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(1, 2, 3, 5, 10).forEach { n ->
+                                OutlinedButton(
+                                    onClick = { musicVm.setSleepAfterSongs(n); showSleepDialog = false },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
+                                ) { Text("${n}x", fontSize = 10.sp, maxLines = 1) }
+                            }
                         }
                     }
                 },
@@ -1181,28 +1341,86 @@ fun ZurvanFullScreenMusicPlayer(
             )
         }
 
+        // ─── Full Bookmarks Manager (Add + Jump to Saved + Delete) ───
         if (showBookmarkDialog) {
             var bmNote by remember { mutableStateOf("") }
             AlertDialog(
                 onDismissRequest = { showBookmarkDialog = false },
-                title = { Text("Bookmark at ${formatDurationMs(pos)}") },
+                title = { Text("🔖 Bookmarks (${formatDurationMs(pos)})") },
                 text = {
-                    OutlinedTextField(value = bmNote, onValueChange = { bmNote = it }, label = { Text("Note") }, singleLine = true)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
+                        OutlinedTextField(
+                            value = bmNote,
+                            onValueChange = { bmNote = it },
+                            label = { Text("New bookmark note (e.g. Guitar solo)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (bookmarks.isNotEmpty()) {
+                            Text("Saved on this track:", style = MaterialTheme.typography.labelMedium, color = TealNeon)
+                            bookmarks.forEach { bm ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                musicVm.seekTo(bm.positionMs)
+                                                showBookmarkDialog = false
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            formatDurationMs(bm.positionMs),
+                                            color = TealNeon,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            bm.note.ifBlank { "Bookmark" },
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = { musicVm.deleteBookmark(bm) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.DeleteOutline, "Delete", tint = RoseAlert, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 },
                 confirmButton = {
                     Button(onClick = { musicVm.addBookmarkAtCurrentPosition(bmNote); showBookmarkDialog = false }) { Text("Save") }
                 },
-                dismissButton = { TextButton(onClick = { showBookmarkDialog = false }) { Text("Cancel") } }
+                dismissButton = { TextButton(onClick = { showBookmarkDialog = false }) { Text("Close") } }
             )
         }
 
+        // ─── Add to Playlist Dialog ───
         if (showPlaylistDialog && track != null) {
             var newPlName by remember { mutableStateOf("") }
             AlertDialog(
                 onDismissRequest = { showPlaylistDialog = false },
                 title = { Text("Add to Playlist") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
                         playlists.keys.forEach { pl ->
                             FilledTonalButton(
                                 onClick = { musicVm.addTracksToPlaylist(pl, listOf(track)); showPlaylistDialog = false },
@@ -1225,24 +1443,84 @@ fun ZurvanFullScreenMusicPlayer(
             )
         }
 
-        if (showInfoDialog && track != null) {
-            val mb = String.format("%.2f", track.sizeBytes / (1024f * 1024f))
+        // ─── Full ID3 Tag Editor + Audio Info + Share + Safe Delete + Player Toggles ───
+        if (showInfoDialog) {
+            var editTitle by remember(track) { mutableStateOf(track?.title ?: "") }
+            var editArtist by remember(track) { mutableStateOf(track?.artist ?: "") }
+            var editAlbum by remember(track) { mutableStateOf(track?.album ?: "") }
             AlertDialog(
                 onDismissRequest = { showInfoDialog = false },
-                title = { Text("Audio Track Info") },
+                title = { Text("🏷️ Tag Editor, Info & Settings") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(track.title, fontWeight = FontWeight.Bold)
-                        Text("Artist: ${track.artist}", fontSize = 12.sp)
-                        Text("Album: ${track.album}", fontSize = 12.sp)
-                        Text("Format: ${track.formatBadge} • ${track.bitrateKbps} kbps • $mb MB", fontSize = 12.sp, color = TealNeon)
-                        activeReplayGainDb?.let { rg ->
-                            Text("ReplayGain: ${String.format("%+.2f dB", rg)}", fontSize = 12.sp, color = AmberWarm)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
+                        if (track != null) {
+                            val mb = String.format("%.2f", track.sizeBytes / (1024f * 1024f))
+                            OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("Track Title") }, singleLine = true)
+                            OutlinedTextField(value = editArtist, onValueChange = { editArtist = it }, label = { Text("Artist") }, singleLine = true)
+                            OutlinedTextField(value = editAlbum, onValueChange = { editAlbum = it }, label = { Text("Album") }, singleLine = true)
+                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text("Format: ${track.formatBadge} (${track.mimeType})", style = MaterialTheme.typography.labelSmall)
+                                    Text(
+                                        "Bitrate: ${track.bitrateKbps} kbps • Sample Rate: ${if (track.sampleRateHz > 0) "${track.sampleRateHz} Hz" else "Auto"} • Size: $mb MB",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                    activeReplayGainDb?.let { rg ->
+                                        Text("ReplayGain: ${String.format("%+.2f dB", rg)}", style = MaterialTheme.typography.labelSmall, color = TealNeon)
+                                    }
+                                    Text("Folder: ${track.folderPath}", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(onClick = { shareTrackInPlayer(track) }, modifier = Modifier.weight(1f)) {
+                                    Text("📤 Share", fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        showInfoDialog = false
+                                        deleteTrackInPlayer(track)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseAlert)
+                                ) {
+                                    Text("🗑 Delete", fontSize = 11.sp)
+                                }
+                            }
+                        } else {
+                            Text("No track currently playing.", fontSize = 12.sp)
                         }
-                        Text("Folder: ${track.folderPath}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                        HorizontalDivider()
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Keep Screen On", fontSize = 12.sp)
+                            Switch(checked = playback.keepScreenOn, onCheckedChange = { musicVm.setKeepScreenOn(it) })
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Shake Phone for Next Track", fontSize = 12.sp)
+                            Switch(checked = playback.shakeToNext, onCheckedChange = { musicVm.setShakeToNext(it) })
+                        }
                     }
                 },
-                confirmButton = { TextButton(onClick = { showInfoDialog = false }) { Text("Close") } }
+                confirmButton = {
+                    if (track != null) {
+                        Button(onClick = {
+                            saveTagsInPlayer(track, editTitle, editArtist, editAlbum)
+                            showInfoDialog = false
+                        }) { Text("Save Tags") }
+                    }
+                },
+                dismissButton = { TextButton(onClick = { showInfoDialog = false }) { Text("Close") } }
             )
         }
     }

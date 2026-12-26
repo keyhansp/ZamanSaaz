@@ -144,6 +144,11 @@ class BootRescheduleReceiver : BroadcastReceiver() {
                         leadMinutes = t.reminderLeadMinutes
                     )
                 }
+                // Auto-reconnect Zurvan VPN on boot if enabled and permission already granted
+                val vpnRepo = ir.zamansaz.pro.vpn.VpnRepository(context)
+                if (vpnRepo.loadSettings().autoConnectOnBoot) {
+                    ir.zamansaz.pro.vpn.ZurvanVpnService.startLastSavedConfig(context)
+                }
             } catch (_: Exception) {
             } finally {
                 pending.finish()

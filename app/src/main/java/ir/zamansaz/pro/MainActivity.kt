@@ -45,6 +45,8 @@ import ir.zamansaz.pro.ui.theme.TealNeon
 import ir.zamansaz.pro.ui.theme.ZamanSazTheme
 import ir.zamansaz.pro.util.JalaliDate
 import ir.zamansaz.pro.video.VideoViewModel
+import ir.zamansaz.pro.office.*
+import ir.zamansaz.pro.vpn.*
 import ir.zamansaz.pro.viewmodel.FocusMode
 import ir.zamansaz.pro.viewmodel.PlannerViewModel
 
@@ -56,6 +58,7 @@ class MainActivity : FragmentActivity() {
 
     private var pendingSharedTextState = mutableStateOf<String?>(null)
     private var pendingAudioUriState = mutableStateOf<Uri?>(null)
+    private var pendingOfficeUriState = mutableStateOf<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,17 +66,21 @@ class MainActivity : FragmentActivity() {
         val initialTab = intent?.getIntExtra(EXTRA_OPEN_TAB, 0)?.coerceIn(0, 5) ?: 0
         extractSharedText(intent)?.let { pendingSharedTextState.value = it }
         extractAudioViewUri(intent)?.let { pendingAudioUriState.value = it }
+        extractOfficeViewUri(intent)?.let { pendingOfficeUriState.value = it }
 
         setContent {
             val vm: PlannerViewModel = viewModel()
             val musicVm: MusicViewModel = viewModel()
             val videoVm: VideoViewModel = viewModel()
+            val vpnVm: VpnViewModel = viewModel()
+            val officeVm: OfficeViewModel = viewModel()
             val dark by vm.darkTheme.collectAsState()
             val dynamic by vm.dynamicColor.collectAsState()
             val biometricEnabled by vm.biometricEnabled.collectAsState()
             var unlocked by remember { mutableStateOf(!biometricEnabled) }
             val sharedIncoming by pendingSharedTextState
             val audioIncoming by pendingAudioUriState
+            val officeIncoming by pendingOfficeUriState
 
             LaunchedEffect(sharedIncoming) {
                 sharedIncoming?.let { txt ->
@@ -112,7 +119,7 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 } else {
-                    ZamanSazRoot(vm = vm, musicVm = musicVm, videoVm = videoVm, initialTab = initialTab, incomingAudioUri = audioIncoming, onConsumedIncomingAudio = { pendingAudioUriState.value = null })
+                    ZamanSazRoot(vm = vm, musicVm = musicVm, videoVm = videoVm, vpnVm = vpnVm, officeVm = officeVm, initialTab = initialTab, incomingAudioUri = audioIncoming, onConsumedIncomingAudio = { pendingAudioUriState.value = null }, incomingOfficeUri = officeIncoming, onConsumedIncomingOffice = { pendingOfficeUriState.value = null })
                 }
             }
         }
@@ -123,6 +130,7 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         extractSharedText(intent)?.let { pendingSharedTextState.value = it }
         extractAudioViewUri(intent)?.let { pendingAudioUriState.value = it }
+        extractOfficeViewUri(intent)?.let { pendingOfficeUriState.value = it }
     }
 
     private fun extractAudioViewUri(intent: Intent?): Uri? {
@@ -131,6 +139,26 @@ class MainActivity : FragmentActivity() {
             if (type.startsWith("audio/") || intent.data.toString().lowercase().let {
                     it.endsWith(".mp3") || it.endsWith(".flac") || it.endsWith(".m4a") || it.endsWith(".wav") || it.endsWith(".ogg") || it.endsWith(".opus")
                 }) {
+                return intent.data
+            }
+        }
+        return null
+    }
+
+    private fun extractOfficeViewUri(intent: Intent?): Uri? {
+        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+            val type = intent.type.orEmpty().lowercase()
+            val u = intent.data.toString().lowercase()
+            val isOfficeMime = type == "application/pdf" ||
+                type.contains("wordprocessingml") ||
+                type.contains("spreadsheetml") ||
+                type.contains("presentationml") ||
+                type == "text/csv" ||
+                type == "text/markdown"
+            val isOfficeExt = u.endsWith(".pdf") || u.endsWith(".docx") ||
+                u.endsWith(".xlsx") || u.endsWith(".pptx") ||
+                u.endsWith(".csv") || u.endsWith(".md")
+            if (isOfficeMime || isOfficeExt) {
                 return intent.data
             }
         }
@@ -151,14 +179,21 @@ fun ZamanSazRoot(
     vm: PlannerViewModel,
     musicVm: MusicViewModel,
     videoVm: VideoViewModel,
+    vpnVm: VpnViewModel,
+    officeVm: OfficeViewModel,
     initialTab: Int = 0,
     incomingAudioUri: Uri? = null,
-    onConsumedIncomingAudio: () -> Unit = {}
+    onConsumedIncomingAudio: () -> Unit = {},
+    incomingOfficeUri: Uri? = null,
+    onConsumedIncomingOffice: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(initialTab) }
     var mediaSubTab by remember { mutableIntStateOf(0) } // 0: Music (Sonic Ultra), 1: Video (Cinema Pro)
     var showFullScreenMusicPlayer by remember { mutableStateOf(false) }
+    var showVpnScreen by remember { mutableStateOf(false) }
+    var showOfficeScreen by remember { mutableStateOf(false) }
+    val vpnRuntime by vpnVm.runtime.collectAsState()
     var showShutdown by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     val undoTask by vm.undoTask.collectAsState()
@@ -238,6 +273,14 @@ fun ZamanSazRoot(
         }
     }
 
+    LaunchedEffect(incomingOfficeUri) {
+        incomingOfficeUri?.let { uri ->
+            officeVm.openUri(uri)
+            showOfficeScreen = true
+            onConsumedIncomingOffice()
+        }
+    }
+
     LaunchedEffect(statusMsg) {
         statusMsg?.let {
             val res = snackbarHostState.showSnackbar(
@@ -280,6 +323,24 @@ fun ZamanSazRoot(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showOfficeScreen = true }) {
+                        Icon(
+                            Icons.Rounded.Description,
+                            contentDescription = "آفیس زوروان",
+                            tint = if (showOfficeScreen) TealNeon else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(onClick = { showVpnScreen = true }) {
+                        Icon(
+                            Icons.Rounded.Shield,
+                            contentDescription = "فیلترشکن زوروان",
+                            tint = when (vpnRuntime.status) {
+                                VpnStatus.CONNECTED -> EmeraldOk
+                                VpnStatus.CONNECTING, VpnStatus.TESTING -> AmberWarm
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                    }
                     IconButton(onClick = { showGlobalSearch = true }) {
                         Icon(Icons.Rounded.Search, contentDescription = "جستجوی سراسری")
                     }
@@ -455,6 +516,20 @@ fun ZamanSazRoot(
                 mediaSubTab = 0
                 musicVm.requestSubTab(targetTab)
             }
+        )
+    }
+
+    if (showVpnScreen) {
+        ZurvanVpnFullScreen(
+            vpnVm = vpnVm,
+            onClose = { showVpnScreen = false }
+        )
+    }
+
+    if (showOfficeScreen) {
+        ZurvanOfficeFullScreen(
+            officeVm = officeVm,
+            onClose = { showOfficeScreen = false }
         )
     }
     }
