@@ -1,3 +1,6 @@
+import HttpURLConnection
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -58,7 +61,7 @@ if (!libboxAarFile.exists() || libboxAarFile.length() < 1_000_000L) {
     libboxAarFile.parentFile.mkdirs()
     val aarUrl = "https://jitpack.io/com/github/singbox-android/libbox/1.13.14/libbox-1.13.14.aar"
     println("Downloading sing-box 1.13.14 libbox.aar from $aarUrl ...")
-    val conn = (java.net.URI(aarUrl).toURL().openConnection() as java.net.HttpURLConnection).apply {
+    val conn = (URI(aarUrl).toURL().openConnection() as HttpURLConnection).apply {
         instanceFollowRedirects = true
         connectTimeout = 30_000
         readTimeout = 120_000
