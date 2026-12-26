@@ -1,4 +1,4 @@
-import HttpURLConnection
+import java.net.HttpURLConnection
 import java.net.URI
 
 plugins {
