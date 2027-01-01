@@ -1024,7 +1024,6 @@ class ZurvanVpnService : VpnService() {
         watchdogJob?.cancel()
         watchdogJob = serviceScope.launch {
             var tick = 0
-            var lastActiveMs = System.currentTimeMillis()
             var failoverIdx = 0
             while (isActive && VpnRuntimeBus.state.value.status == VpnStatus.CONNECTED) {
                 delay(5000L)
@@ -1138,6 +1137,7 @@ class ZurvanVpnService : VpnService() {
             var totalRx = 0L
             var totalTx = 0L
             var tick = 0
+            var lastActiveMs = System.currentTimeMillis()
             while (isActive && VpnRuntimeBus.state.value.status == VpnStatus.CONNECTED) {
                 delay(1000L)
                 val curRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
