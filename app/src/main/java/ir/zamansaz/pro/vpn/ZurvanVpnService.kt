@@ -19,6 +19,9 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import ir.zamansaz.pro.MainActivity
+import ir.zamansaz.pro.vpn.slipnet.*
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,7 +54,12 @@ data class VpnRuntimeSnapshot(
     val activeConnections: Int = 0,
     val usingCoreStats: Boolean = false,
     val errorMessage: String? = null,
-    val logs: List<String> = emptyList()
+    val logs: List<String> = emptyList(),
+    val torBootstrapPercent: Int = 0,
+    val torBootstrapStatus: String = "",
+    val watchdogRestarts: Int = 0,
+    val resolverHealth: Map<String, Int> = emptyMap(),
+    val isProxyOnlyMode: Boolean = false
 )
 
 fun diagnoseVpnErrorPersian(raw: String): String {
@@ -111,6 +119,23 @@ class ZurvanVpnService : VpnService() {
         const val EXTRA_DNSTT_DOMAIN = "extra_dnstt_domain"
         const val EXTRA_DNSTT_PUBKEY = "extra_dnstt_pubkey"
         const val EXTRA_FAILOVER_COUNT = "extra_failover_count"
+        const val EXTRA_SLIPNET_ENABLED = "extra_slipnet_enabled"
+        const val EXTRA_SLIPNET_URI = "extra_slipnet_uri"
+        const val EXTRA_SLIPNET_RESOLVER = "extra_slipnet_resolver"
+        const val EXTRA_SLIPNET_PORT = "extra_slipnet_port"
+        const val EXTRA_SLIPNET_DIRECT = "extra_slipnet_direct"
+        const val EXTRA_SLIPNET_UTLS = "extra_slipnet_utls"
+        const val EXTRA_SLIPNET_MAX_QSIZE = "extra_slipnet_max_qsize"
+        const val EXTRA_SLIPNET_TRANSPORT = "extra_slipnet_transport"
+        const val EXTRA_SLIPNET_PROFILE_JSON = "extra_slipnet_profile_json"
+        const val EXTRA_SLIPNET_CHAIN_JSON = "extra_slipnet_chain_json"
+        const val EXTRA_SLIPNET_CHAIN_BASE_PORT = "extra_slipnet_chain_base_port"
+        const val EXTRA_PROXY_ONLY_MODE = "extra_proxy_only_mode"
+        const val EXTRA_VPN_MTU = "extra_vpn_mtu"
+        const val EXTRA_AUTO_RECONNECT = "extra_auto_reconnect"
+        const val EXTRA_IDLE_DISCONNECT_MIN = "extra_idle_disconnect_min"
+        const val EXTRA_KILL_SWITCH = "extra_kill_switch"
+        const val EXTRA_SPLIT_TUNNEL_MODE = "extra_split_tunnel_mode"
 
         private val libboxSetupDone = AtomicBoolean(false)
 
@@ -154,9 +179,20 @@ class ZurvanVpnService : VpnService() {
     private var lastNetworkHandle: Long = -1L
     private var boxServiceObj: Any? = null
     private var dnsttProcess: Process? = null
+    private val slipNetProcesses = java.util.Collections.synchronizedList(mutableListOf<Process>())
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var trafficJob: Job? = null
+    private var watchdogJob: Job? = null
+    private var activeSlipNetProfile: SlipNetProfile? = null
+    private var activeSlipNetPort: Int = 10809
+    private var activeSlipNetUri: String = "" 
     private var bypassPackages: Set<String> = emptySet()
+    private var splitTunnelMode: String = "exclude"
+    private var isProxyOnlyMode: Boolean = false
+    private var configuredMtu: Int = 1360
+    private var autoReconnectEnabled: Boolean = true
+    private var idleDisconnectMin: Int = 0
+    private var killSwitchEnabled: Boolean = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -179,6 +215,23 @@ class ZurvanVpnService : VpnService() {
                 val dnsttDomain = intent.getStringExtra(EXTRA_DNSTT_DOMAIN).orEmpty()
                 val dnsttPubKey = intent.getStringExtra(EXTRA_DNSTT_PUBKEY).orEmpty()
                 val failoverCount = intent.getIntExtra(EXTRA_FAILOVER_COUNT, 1).coerceAtLeast(1)
+                val slipNetEnabled = intent.getBooleanExtra(EXTRA_SLIPNET_ENABLED, false)
+                val slipNetUri = intent.getStringExtra(EXTRA_SLIPNET_URI).orEmpty()
+                val slipNetResolver = intent.getStringExtra(EXTRA_SLIPNET_RESOLVER).orEmpty()
+                val slipNetPort = intent.getIntExtra(EXTRA_SLIPNET_PORT, 10809).coerceIn(1024, 65535)
+                val slipNetDirect = intent.getBooleanExtra(EXTRA_SLIPNET_DIRECT, false)
+                val slipNetUtls = intent.getStringExtra(EXTRA_SLIPNET_UTLS).orEmpty()
+                val slipNetMaxQSize = intent.getIntExtra(EXTRA_SLIPNET_MAX_QSIZE, 0)
+                val slipNetTransport = intent.getStringExtra(EXTRA_SLIPNET_TRANSPORT).orEmpty()
+                val slipNetProfileJson = intent.getStringExtra(EXTRA_SLIPNET_PROFILE_JSON).orEmpty()
+                val slipNetChainJson = intent.getStringExtra(EXTRA_SLIPNET_CHAIN_JSON).orEmpty()
+                val slipNetChainBasePort = intent.getIntExtra(EXTRA_SLIPNET_CHAIN_BASE_PORT, 10820)
+                isProxyOnlyMode = intent.getBooleanExtra(EXTRA_PROXY_ONLY_MODE, false)
+                configuredMtu = intent.getIntExtra(EXTRA_VPN_MTU, 1360).coerceIn(1200, 1500)
+                autoReconnectEnabled = intent.getBooleanExtra(EXTRA_AUTO_RECONNECT, true)
+                idleDisconnectMin = intent.getIntExtra(EXTRA_IDLE_DISCONNECT_MIN, 0).coerceIn(0, 720)
+                killSwitchEnabled = intent.getBooleanExtra(EXTRA_KILL_SWITCH, false)
+                splitTunnelMode = intent.getStringExtra(EXTRA_SPLIT_TUNNEL_MODE) ?: "exclude"
 
                 if (configJson.isBlank()) {
                     VpnRuntimeBus.update { it.copy(status = VpnStatus.ERROR, errorMessage = "کانفیگ VPN خالی است.") }
@@ -198,6 +251,7 @@ class ZurvanVpnService : VpnService() {
                         totalUploadBytes = 0L,
                         realDelayMs = -1,
                         failoverPoolSize = failoverCount,
+                        isProxyOnlyMode = isProxyOnlyMode,
                         errorMessage = null
                     )
                 }
@@ -210,7 +264,18 @@ class ZurvanVpnService : VpnService() {
                         dnsttEnabled = dnsttEnabled,
                         dnsttResolver = dnsttResolver,
                         dnsttDomain = dnsttDomain,
-                        dnsttPubKey = dnsttPubKey
+                        dnsttPubKey = dnsttPubKey,
+                        slipNetEnabled = slipNetEnabled,
+                        slipNetUri = slipNetUri,
+                        slipNetResolver = slipNetResolver,
+                        slipNetPort = slipNetPort,
+                        slipNetDirect = slipNetDirect,
+                        slipNetUtls = slipNetUtls,
+                        slipNetMaxQSize = slipNetMaxQSize,
+                        slipNetTransport = slipNetTransport,
+                        slipNetProfileJson = slipNetProfileJson,
+                        slipNetChainJson = slipNetChainJson,
+                        slipNetChainBasePort = slipNetChainBasePort
                     )
                 }
                 return START_STICKY
@@ -237,13 +302,48 @@ class ZurvanVpnService : VpnService() {
         dnsttEnabled: Boolean,
         dnsttResolver: String,
         dnsttDomain: String,
-        dnsttPubKey: String
+        dnsttPubKey: String,
+        slipNetEnabled: Boolean = false,
+        slipNetUri: String = "",
+        slipNetResolver: String = "",
+        slipNetPort: Int = 10809,
+        slipNetDirect: Boolean = false,
+        slipNetUtls: String = "",
+        slipNetMaxQSize: Int = 0,
+        slipNetTransport: String = "udp",
+        slipNetProfileJson: String = "",
+        slipNetChainJson: String = "",
+        slipNetChainBasePort: Int = 10820
     ) {
         try {
             cleanupCore()
 
-            if (dnsttEnabled && dnsttDomain.isNotBlank() && dnsttPubKey.isNotBlank()) {
-                startOptionalDnsttClient(dnsttResolver, dnsttDomain, dnsttPubKey)
+            if (slipNetChainJson.isNotBlank()) {
+                startSlipNetChainEngines(slipNetChainJson, slipNetChainBasePort)
+            } else if (slipNetEnabled) {
+                val parsedProfile = runCatching {
+                    if (slipNetProfileJson.isNotBlank()) SlipNetProfile.fromJson(JSONObject(slipNetProfileJson)) else null
+                }.getOrNull()
+                if (parsedProfile != null) {
+                    activeSlipNetProfile = parsedProfile
+                    activeSlipNetPort = slipNetPort
+                    activeSlipNetUri = slipNetUri
+                    startSlipNetProfileProcess(parsedProfile, slipNetPort, slipNetUri)
+                } else {
+                    startSlipNetEngine(
+                        slipNetUri = slipNetUri,
+                        resolver = slipNetResolver,
+                        port = slipNetPort,
+                        directMode = slipNetDirect,
+                        utls = slipNetUtls,
+                        maxQuerySize = slipNetMaxQSize,
+                        transport = slipNetTransport,
+                        fallbackDomain = dnsttDomain,
+                        fallbackPubKey = dnsttPubKey
+                    )
+                }
+            } else if (dnsttEnabled && dnsttDomain.isNotBlank() && dnsttPubKey.isNotBlank()) {
+                startOptionalDnsttClient(dnsttResolver, dnsttDomain, dnsttPubKey, 10808, "udp")
             }
 
             val pkg = resolveLibboxPackage()
@@ -319,9 +419,17 @@ class ZurvanVpnService : VpnService() {
                     errorMessage = null
                 )
             }
-            updateNotification("متصل به $serverName")
+            if (isProxyOnlyMode) {
+                VpnRuntimeBus.appendLog("✓ Proxy-Only Mode active (Android VPN/TUN slot is FREE)")
+                updateNotification("پروکسی محلی • $serverName")
+            } else {
+                updateNotification("متصل به $serverName")
+            }
             startCoreCommandClient(pkg, serverName)
             startTrafficMonitor(serverName)
+            if (activeSlipNetProfile != null) {
+                startSlipNetWatchdogAndHealthMonitor()
+            }
         } catch (t: Throwable) {
             val rootCause = unwrapCause(t)
             val msg = rootCause.message ?: rootCause.javaClass.simpleName
@@ -435,7 +543,7 @@ class ZurvanVpnService : VpnService() {
     private fun openAndroidTun(tunOptions: Any?): Int {
         val builder = Builder()
             .setSession("Zurvan VPN")
-            .setMtu(1500)
+            .setMtu(configuredMtu)
 
         var addedAddress = false
         if (tunOptions != null) {
@@ -466,13 +574,20 @@ class ZurvanVpnService : VpnService() {
         builder.addRoute("0.0.0.0", 0)
         builder.addDnsServer("172.19.0.2")
 
-        // Always exclude Zurvan itself so proxy sockets never loop
-        runCatching { builder.addDisallowedApplication(packageName) }
-
-        // Split Tunneling: exclude user-selected / Iranian apps
-        bypassPackages.forEach { pkgName ->
-            if (pkgName.isNotBlank() && pkgName != packageName) {
-                runCatching { builder.addDisallowedApplication(pkgName) }
+        // Split Tunneling: supports BOTH Exclude mode (bypass selected) and Include mode (ONLY selected apps use VPN)
+        if (splitTunnelMode == "include" && bypassPackages.isNotEmpty()) {
+            bypassPackages.forEach { pkgName ->
+                if (pkgName.isNotBlank() && pkgName != packageName) {
+                    runCatching { builder.addAllowedApplication(pkgName) }
+                }
+            }
+        } else {
+            // Always exclude Zurvan itself so proxy sockets never loop
+            runCatching { builder.addDisallowedApplication(packageName) }
+            bypassPackages.forEach { pkgName ->
+                if (pkgName.isNotBlank() && pkgName != packageName) {
+                    runCatching { builder.addDisallowedApplication(pkgName) }
+                }
             }
         }
 
@@ -619,22 +734,276 @@ class ZurvanVpnService : VpnService() {
         }
     }
 
-    private fun startOptionalDnsttClient(resolver: String, domain: String, pubKey: String) {
+    private fun findNativeBinary(nativeDir: String, vararg exactOrPrefixes: String): File? {
+        val dir = File(nativeDir)
+        if (!dir.isDirectory) return null
+        val files = dir.listFiles().orEmpty()
+        for (pattern in exactOrPrefixes) {
+            val exact = files.firstOrNull { it.name == pattern }
+            if (exact != null && exact.exists()) return exact
+            val pref = files.firstOrNull { it.name.startsWith(pattern) && it.name.endsWith(".so") }
+            if (pref != null && pref.exists()) return pref
+        }
+        return null
+    }
+
+    private fun trackProcess(proc: Process, logTag: String) {
+        slipNetProcesses.add(proc)
+        serviceScope.launch {
+            runCatching {
+                val torBootRegex = Regex("""Bootstrapped\s+(\d+)%\s*\(([^)]+)\)""")
+                proc.inputStream.bufferedReader().forEachLine { line ->
+                    if (line.isNotBlank()) {
+                        VpnRuntimeBus.appendLog("[$logTag] $line")
+                        if (logTag == "Tor") {
+                            torBootRegex.find(line)?.let { m ->
+                                val pct = m.groupValues[1].toIntOrNull()?.coerceIn(0, 100) ?: 0
+                                val st = m.groupValues[2]
+                                VpnRuntimeBus.update { it.copy(torBootstrapPercent = pct, torBootstrapStatus = st) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startSlipNetChainEngines(chainJson: String, basePort: Int) {
+        val arr = runCatching { JSONArray(chainJson) }.getOrNull() ?: return
+        VpnRuntimeBus.appendLog("▶ Starting SlipNet Multi-Hop Chain (${arr.length()} hops)")
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val hop = SlipNetProfile.fromJson(obj)
+            if (SlipNetSingBoxBridge.needsExternalSlipNetProcess(hop)) {
+                val hopPort = basePort + i
+                val uri = SlipNetUriCodec.encode(hop)
+                startSlipNetProfileProcess(hop, hopPort, uri)
+            }
+        }
+    }
+
+    private fun startSlipNetProfileProcess(profile: SlipNetProfile, port: Int, slipNetUri: String) {
+        val nativeDir = applicationInfo.nativeLibraryDir ?: return
+        when (profile.tunnelType) {
+            SlipNetTunnelType.TOR -> {
+                if (startTorNativeEngine(nativeDir, profile, port)) return
+            }
+            SlipNetTunnelType.SLIPSTREAM, SlipNetTunnelType.SLIPSTREAM_SSH -> {
+                if (startSlipstreamNativeEngine(nativeDir, profile, port)) return
+            }
+            SlipNetTunnelType.NAIVEPROXY, SlipNetTunnelType.NAIVEPROXY_SSH -> {
+                if (startNaiveNativeEngine(nativeDir, profile, port)) return
+            }
+            else -> {}
+        }
+        // Default: libslipnet.so (supports DNSTT, NoizDNS, VayDNS, Soar, SSH+WS/Payload, slipnet-enc://, multi-resolver)
+        val multiDns = profile.resolverList().joinToString(",") { r ->
+            if (r.contains(":")) r else if (profile.resolverPort != 53) "$r:${profile.resolverPort}" else r
+        }
+        startSlipNetEngine(
+            slipNetUri = slipNetUri.ifBlank { SlipNetUriCodec.encode(profile) },
+            resolver = multiDns,
+            port = port,
+            directMode = profile.directMode,
+            utls = profile.utlsFingerprint,
+            maxQuerySize = profile.maxQuerySize,
+            transport = profile.dnsTransport.id,
+            fallbackDomain = profile.domain,
+            fallbackPubKey = profile.publicKey
+        )
+    }
+
+    private fun startSlipstreamNativeEngine(nativeDir: String, profile: SlipNetProfile, port: Int): Boolean {
+        val bin = findNativeBinary(nativeDir, "libslipstream.so", "libslipstream") ?: return false
+        if (profile.domain.isBlank()) return false
+        val cmd = mutableListOf(
+            bin.absolutePath,
+            "--domain", profile.domain.trim(),
+            "--tcp-listen-port", port.toString(),
+            "--congestion-control", profile.congestionControl.lowercase().ifBlank { "bbr" },
+            "--keep-alive-interval", profile.keepAliveMs.coerceAtLeast(1000).toString()
+        )
+        profile.resolverList().forEach { r ->
+            val ep = if (r.contains(":")) r else "$r:${profile.resolverPort}"
+            cmd.add("--resolver")
+            cmd.add(ep)
+        }
+        if (profile.authoritativeMode) cmd.add("--authoritative")
+        if (profile.gsoEnabled) cmd.add("--gso")
+
+        val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+        pb.environment()["LD_LIBRARY_PATH"] = nativeDir
+        val proc = pb.start()
+        trackProcess(proc, "Slipstream")
+        VpnRuntimeBus.appendLog("▶ ${bin.name} (QUIC ${profile.congestionControl}) on 127.0.0.1:$port")
+        waitForLocalPort(port, maxWaitMs = 3500L)
+        return true
+    }
+
+    private fun startNaiveNativeEngine(nativeDir: String, profile: SlipNetProfile, port: Int): Boolean {
+        val bin = findNativeBinary(nativeDir, "libnaive.so", "libnaive") ?: return false
+        if (profile.domain.isBlank()) return false
+        val cfgDir = File(cacheDir, "slipnet_naive").apply { mkdirs() }
+        val cfgFile = File(cfgDir, "naive_$port.json")
+        val auth = if (profile.naiveUser.isNotBlank()) "${profile.naiveUser}:${profile.naivePass}@" else ""
+        val proxyUrl = "https://${auth}${profile.domain.trim()}:${profile.naivePort}"
+        val cfgJson = JSONObject()
+            .put("listen", "socks://127.0.0.1:$port")
+            .put("proxy", proxyUrl)
+        cfgFile.writeText(cfgJson.toString())
+
+        val pb = ProcessBuilder(listOf(bin.absolutePath, cfgFile.absolutePath)).redirectErrorStream(true)
+        pb.environment()["LD_LIBRARY_PATH"] = nativeDir
+        val proc = pb.start()
+        trackProcess(proc, "NaiveProxy")
+        VpnRuntimeBus.appendLog("▶ ${bin.name} (Chrome HTTPS) on 127.0.0.1:$port")
+        waitForLocalPort(port, maxWaitMs = 3500L)
+        return true
+    }
+
+    private fun startTorNativeEngine(nativeDir: String, profile: SlipNetProfile, port: Int): Boolean {
+        val torBin = findNativeBinary(nativeDir, "libtor.so", "libtor") ?: return false
+        val lyrebirdBin = findNativeBinary(nativeDir, "liblyrebird.so", "liblyrebird", "libsnowflake.so", "libsnowflake")
+        val torDir = File(filesDir, "slipnet_tor_$port").apply { mkdirs() }
+        val torrc = File(torDir, "torrc")
+        val sb = StringBuilder()
+        sb.appendLine("SocksPort 127.0.0.1:$port")
+        sb.appendLine("DataDirectory ${torDir.absolutePath}")
+        sb.appendLine("AvoidDiskWrites 1")
+        if (profile.torBridgeType != "direct") {
+            sb.appendLine("UseBridges 1")
+            if (lyrebirdBin != null) {
+                sb.appendLine("ClientTransportPlugin snowflake,obfs4,meek_lite exec ${lyrebirdBin.absolutePath}")
+            }
+            val customLines = profile.torCustomBridges.lines().map { it.trim() }.filter { it.isNotBlank() }
+            if (customLines.isNotEmpty()) {
+                customLines.forEach { line ->
+                    sb.appendLine(if (line.startsWith("Bridge ", ignoreCase = true)) line else "Bridge $line")
+                }
+            } else if (profile.torBridgeType == "snowflake") {
+                sb.appendLine("Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478 utls-imitate=hellorandomizedalpn")
+            }
+        }
+        torrc.writeText(sb.toString())
+
+        val pb = ProcessBuilder(listOf(torBin.absolutePath, "-f", torrc.absolutePath)).redirectErrorStream(true)
+        pb.environment()["LD_LIBRARY_PATH"] = nativeDir
+        val proc = pb.start()
+        trackProcess(proc, "Tor")
+        VpnRuntimeBus.appendLog("▶ ${torBin.name} (${profile.torBridgeType}) on 127.0.0.1:$port")
+        waitForLocalPort(port, maxWaitMs = 5000L)
+        return true
+    }
+
+    private fun startSlipNetEngine(
+        slipNetUri: String,
+        resolver: String,
+        port: Int,
+        directMode: Boolean,
+        utls: String,
+        maxQuerySize: Int,
+        transport: String,
+        fallbackDomain: String,
+        fallbackPubKey: String
+    ) {
+        val nativeDir = applicationInfo.nativeLibraryDir ?: return
+        val slipBin = File(nativeDir, "libslipnet.so")
+        if (slipBin.exists() && slipNetUri.isNotBlank()) {
+            val cmd = mutableListOf(slipBin.absolutePath, "--port", port.toString())
+            if (directMode) {
+                cmd.add("--direct")
+            } else if (resolver.isNotBlank()) {
+                cmd.add("--dns")
+                cmd.add(resolver.trim())
+            }
+            if (utls.isNotBlank()) {
+                cmd.add("--utls")
+                cmd.add(utls.trim())
+            }
+            if (maxQuerySize > 0) {
+                cmd.add("--max-query-size")
+                cmd.add(maxQuerySize.toString())
+            }
+            cmd.add(slipNetUri.trim())
+
+            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            dnsttProcess = proc
+            slipNetProcesses.add(proc)
+            VpnRuntimeBus.appendLog("▶ libslipnet.so launched on 127.0.0.1:$port")
+            serviceScope.launch {
+                runCatching {
+                    proc.inputStream.bufferedReader().forEachLine { line ->
+                        if (line.isNotBlank()) VpnRuntimeBus.appendLog("[SlipNet] $line")
+                    }
+                }
+            }
+            waitForLocalPort(port, maxWaitMs = 3000L)
+            return
+        }
+
+        if (fallbackDomain.isNotBlank() && fallbackPubKey.isNotBlank()) {
+            startOptionalDnsttClient(resolver, fallbackDomain, fallbackPubKey, port, transport)
+            waitForLocalPort(port, maxWaitMs = 2500L)
+        } else {
+            VpnRuntimeBus.appendLog("⚠ موتور بومی libslipnet.so یا کلید DNSTT یافت نشد")
+        }
+    }
+
+    private fun waitForLocalPort(port: Int, maxWaitMs: Long) {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            val bound = runCatching {
+                java.net.Socket().use { s ->
+                    s.connect(java.net.InetSocketAddress("127.0.0.1", port), 150)
+                    true
+                }
+            }.getOrDefault(false)
+            if (bound) {
+                VpnRuntimeBus.appendLog("✓ Local SlipNet SOCKS5 ready on 127.0.0.1:$port")
+                return
+            }
+            try { Thread.sleep(150L) } catch (_: InterruptedException) { break }
+        }
+    }
+
+    private fun startOptionalDnsttClient(
+        resolver: String,
+        domain: String,
+        pubKey: String,
+        port: Int = 10808,
+        transport: String = "udp"
+    ) {
         val nativeDir = applicationInfo.nativeLibraryDir ?: return
         val bin = File(nativeDir, "libdnstt.so")
         if (!bin.exists()) {
             VpnRuntimeBus.appendLog("ℹ libdnstt.so not bundled; skipping local DNSTT runner")
             return
         }
+        val cleanRes = resolver.trim().ifBlank { "8.8.8.8:53" }
+        val transportFlag = when (transport.lowercase()) {
+            "doh" -> "-doh"
+            "dot" -> "-dot"
+            else -> "-udp"
+        }
+        val resolvedArg = if (transportFlag == "-udp" && !cleanRes.contains(":")) "$cleanRes:53" else cleanRes
         val cmd = listOf(
             bin.absolutePath,
-            "-udp", resolver.ifBlank { "8.8.8.8:53" },
+            transportFlag, resolvedArg,
             "-pubkey", pubKey.trim(),
             domain.trim(),
-            "127.0.0.1:10808"
+            "127.0.0.1:$port"
         )
-        dnsttProcess = ProcessBuilder(cmd).redirectErrorStream(true).start()
-        VpnRuntimeBus.appendLog("✓ libdnstt.so started on 127.0.0.1:10808")
+        val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        dnsttProcess = proc
+        slipNetProcesses.add(proc)
+        VpnRuntimeBus.appendLog("✓ libdnstt.so started ($transportFlag $resolvedArg) on 127.0.0.1:$port")
+        serviceScope.launch {
+            runCatching {
+                proc.inputStream.bufferedReader().forEachLine { line ->
+                    if (line.isNotBlank()) VpnRuntimeBus.appendLog("[DNSTT] $line")
+                }
+            }
+        }
     }
 
     private fun stopTunnelAndSelf() {
@@ -649,6 +1018,66 @@ class ZurvanVpnService : VpnService() {
         VpnRuntimeBus.appendLog("■ VPN disconnected")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun startSlipNetWatchdogAndHealthMonitor() {
+        watchdogJob?.cancel()
+        watchdogJob = serviceScope.launch {
+            var tick = 0
+            var lastActiveMs = System.currentTimeMillis()
+            var failoverIdx = 0
+            while (isActive && VpnRuntimeBus.state.value.status == VpnStatus.CONNECTED) {
+                delay(5000L)
+                val prof = activeSlipNetProfile ?: break
+                tick++
+
+                // 1. Process Watchdog: auto-restart if native SlipNet process died
+                val deadProcess = synchronized(slipNetProcesses) {
+                    slipNetProcesses.isNotEmpty() && slipNetProcesses.any { !it.isAlive }
+                }
+                if (deadProcess && autoReconnectEnabled) {
+                    VpnRuntimeBus.appendLog("⟳ Watchdog: SlipNet process exited; auto-restarting...")
+                    synchronized(slipNetProcesses) {
+                        slipNetProcesses.forEach { runCatching { it.destroyForcibly() } }
+                        slipNetProcesses.clear()
+                    }
+                    val resolvers = prof.resolverList()
+                    val restartProfile = if (prof.resolverStrategy == "failover" && resolvers.size > 1) {
+                        failoverIdx = (failoverIdx + 1) % resolvers.size
+                        val rotated = resolvers.drop(failoverIdx) + resolvers.take(failoverIdx)
+                        prof.copy(resolvers = rotated.joinToString(","))
+                    } else prof
+                    runCatching {
+                        startSlipNetProfileProcess(restartProfile, activeSlipNetPort, activeSlipNetUri)
+                    }
+                    VpnRuntimeBus.update { it.copy(watchdogRestarts = it.watchdogRestarts + 1) }
+                } else if (deadProcess && killSwitchEnabled) {
+                    VpnRuntimeBus.appendLog("🛡 Kill Switch active: tunnel dropped, blocking non-VPN leaks")
+                }
+
+                // 2. Live Multi-Resolver Health Probe (every 10s for DNS tunnel profiles)
+                if (prof.tunnelType.usesDnsTunnel && (tick == 1 || tick % 2 == 0)) {
+                    val resList = prof.resolverList().take(5)
+                    val healthMap = LinkedHashMap<String, Int>()
+                    for (r in resList) {
+                        val ip = r.substringBefore(":")
+                        val port = r.substringAfter(":", "").toIntOrNull() ?: prof.resolverPort
+                        val res = runCatching {
+                            SlipNetDnsScanner.probeResolver(
+                                ip = ip,
+                                port = port,
+                                label = "",
+                                testDomain = prof.domain.ifBlank { "example.com" },
+                                tryTcpFallback = false,
+                                timeoutMs = 1200
+                            )
+                        }.getOrNull()
+                        healthMap[r] = if (res != null && res.score >= 2) res.latencyMs else -1
+                    }
+                    VpnRuntimeBus.update { it.copy(resolverHealth = healthMap) }
+                }
+            }
+        }
     }
 
     private fun cleanupCore() {
@@ -678,11 +1107,27 @@ class ZurvanVpnService : VpnService() {
         runCatching { tunPfd?.close() }
         tunPfd = null
 
-        runCatching { dnsttProcess?.destroy() }
+        runCatching { dnsttProcess?.destroyForcibly() }
         dnsttProcess = null
+        synchronized(slipNetProcesses) {
+            slipNetProcesses.forEach { p -> runCatching { p.destroyForcibly() } }
+            slipNetProcesses.clear()
+        }
 
         trafficJob?.cancel()
         trafficJob = null
+        watchdogJob?.cancel()
+        watchdogJob = null
+        activeSlipNetProfile = null
+        VpnRuntimeBus.update {
+            it.copy(
+                torBootstrapPercent = 0,
+                torBootstrapStatus = "",
+                watchdogRestarts = 0,
+                resolverHealth = emptyMap(),
+                isProxyOnlyMode = false
+            )
+        }
     }
 
     private fun startTrafficMonitor(serverName: String) {
@@ -703,6 +1148,13 @@ class ZurvanVpnService : VpnService() {
                 prevTx = curTx
                 totalRx += dRx
                 totalTx += dTx
+                if (dRx + dTx > 1024L) {
+                    lastActiveMs = System.currentTimeMillis()
+                } else if (idleDisconnectMin > 0 && (System.currentTimeMillis() - lastActiveMs) >= idleDisconnectMin * 60_000L) {
+                    VpnRuntimeBus.appendLog("⏱ قطع خودکار پس از $idleDisconnectMin دقیقه بی‌استفادگی")
+                    stopTunnelAndSelf()
+                    break
+                }
                 if (!VpnRuntimeBus.state.value.usingCoreStats) {
                 VpnRuntimeBus.update {
                     it.copy(

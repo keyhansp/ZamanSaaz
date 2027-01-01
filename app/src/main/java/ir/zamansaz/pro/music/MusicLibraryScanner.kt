@@ -10,6 +10,11 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
+import android.util.Size
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -17,11 +22,43 @@ import java.io.File
 
 object MusicLibraryScanner {
     private val artCache = object : LruCache<String, Bitmap>(32) {}
-    private val thumbCache = object : LruCache<String, Bitmap>(120) {}
+    private val thumbCache = object : LruCache<String, Bitmap>(240) {}
+    private val imageBitmapCache = object : LruCache<String, ImageBitmap>(360) {}
     private val noArtCache = java.util.Collections.synchronizedSet(HashSet<String>())
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val thumbDispatcher = Dispatchers.IO.limitedParallelism(3)
+
     fun peekTrackThumbnail(uri: Uri): Bitmap? = thumbCache.get(uri.toString())
+    fun peekTrackImageBitmap(uri: Uri): ImageBitmap? = imageBitmapCache.get(uri.toString())
     fun hasNoArtCached(uri: Uri): Boolean = noArtCache.contains(uri.toString())
+
+    fun loadTrackImageBitmap(context: Context, uri: Uri): ImageBitmap? {
+        val key = uri.toString()
+        imageBitmapCache.get(key)?.let { return it }
+        if (noArtCache.contains(key)) return null
+        thumbCache.get(key)?.let { cachedBmp ->
+            val ib = cachedBmp.asImageBitmap()
+            imageBitmapCache.put(key, ib)
+            return ib
+        }
+        // Fast OS-level MediaStore thumbnail cache on Android 10+ (jetAudio-class instant loading)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val osThumb = context.contentResolver.loadThumbnail(uri, Size(128, 128), null)
+                thumbCache.put(key, osThumb)
+                val ib = osThumb.asImageBitmap()
+                imageBitmapCache.put(key, ib)
+                return ib
+            } catch (_: Exception) {
+                // Fall through to disk cache / MediaMetadataRetriever
+            }
+        }
+        val bmp = loadTrackThumbnail(context, uri) ?: return null
+        val ib = bmp.asImageBitmap()
+        imageBitmapCache.put(key, ib)
+        return ib
+    }
     private const val CACHE_FILE = "sonic_library_cache_v9.json"
 
     fun loadCache(context: Context): List<AudioTrackItem> {

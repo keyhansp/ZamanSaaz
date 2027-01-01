@@ -65,6 +65,8 @@ import androidx.core.content.ContextCompat
 import ir.zamansaz.pro.music.*
 import ir.zamansaz.pro.ui.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -97,7 +99,12 @@ private fun MusicScreenContent(
     val sortOrder by musicVm.sortOrder.collectAsState()
     val sortAsc by musicVm.sortAscending.collectAsState()
     val queue by musicVm.queue.collectAsState()
-    val playback by musicVm.playback.collectAsState()
+    val currentTrackUri by remember(musicVm) {
+        musicVm.playback.map { it.currentTrack?.uri?.toString() }.distinctUntilChanged()
+    }.collectAsState(initial = null)
+    val keepScreenOnActive by remember(musicVm) {
+        musicVm.playback.map { it.keepScreenOn && it.isPlaying }.distinctUntilChanged()
+    }.collectAsState(initial = false)
     val dsp by musicVm.dsp.collectAsState()
     val customPresets by musicVm.customPresets.collectAsState()
     val favorites by musicVm.favorites.collectAsState()
@@ -106,7 +113,6 @@ private fun MusicScreenContent(
     val recentlyPlayed by musicVm.recentlyPlayed.collectAsState()
     val bookmarks by musicVm.bookmarks.collectAsState()
     val lyrics by musicVm.lyrics.collectAsState()
-    val bars by musicVm.visualizerBars.collectAsState()
     val isScanning by musicVm.isScanning.collectAsState()
     val blacklistedFolders by musicVm.blacklistedFolders.collectAsState()
     val minDurationSec by musicVm.minDurationSec.collectAsState()
@@ -123,8 +129,8 @@ private fun MusicScreenContent(
     var pendingTagWrite by remember { mutableStateOf<Pair<AudioTrackItem, Triple<String, String, String>>?>(null) }
 
     // Keep Screen On while playing (jetAudio option) or in Car / Driving Mode
-    DisposableEffect(playback.keepScreenOn, playback.isPlaying, showCarMode) {
-        view.keepScreenOn = showCarMode || (playback.keepScreenOn && playback.isPlaying)
+    DisposableEffect(keepScreenOnActive, showCarMode) {
+        view.keepScreenOn = showCarMode || keepScreenOnActive
         onDispose { view.keepScreenOn = false }
     }
 
@@ -295,29 +301,33 @@ private fun MusicScreenContent(
         }
 
         when (subTab) {
-            0 -> NowPlayingTab(
-                playback = playback,
-                dsp = dsp,
-                bars = bars,
-                bookmarks = bookmarks,
-                isFavorite = playback.currentTrack?.uri?.toString()?.let { favorites.contains(it) } == true,
-                musicVm = musicVm,
-                onOpenSleep = { showSleepDialog = true },
-                onOpenBookmark = { showBookmarkDialog = true },
-                onOpenTagInfo = { showTagInfoDialog = true },
-                onOpenLibrary = { subTab = 2 },
-                onPickFiles = { pickAudioLauncher.launch(arrayOf("audio/*")) },
-                onAddToPlaylist = { playback.currentTrack?.let { tracksToAddToPlaylist = listOf(it) } },
-                queue = queue,
-                activeReplayGainDb = activeReplayGainDb,
-                onOpenEq = { subTab = 1 },
-                onOpenQueue = { subTab = 3 },
-                onOpenCarMode = { showCarMode = true }
-            )
+            0 -> {
+                val playback by musicVm.playback.collectAsState()
+                val bars by musicVm.visualizerBars.collectAsState()
+                NowPlayingTab(
+                    playback = playback,
+                    dsp = dsp,
+                    bars = bars,
+                    bookmarks = bookmarks,
+                    isFavorite = playback.currentTrack?.uri?.toString()?.let { favorites.contains(it) } == true,
+                    musicVm = musicVm,
+                    onOpenSleep = { showSleepDialog = true },
+                    onOpenBookmark = { showBookmarkDialog = true },
+                    onOpenTagInfo = { showTagInfoDialog = true },
+                    onOpenLibrary = { subTab = 2 },
+                    onPickFiles = { pickAudioLauncher.launch(arrayOf("audio/*")) },
+                    onAddToPlaylist = { playback.currentTrack?.let { tracksToAddToPlaylist = listOf(it) } },
+                    queue = queue,
+                    activeReplayGainDb = activeReplayGainDb,
+                    onOpenEq = { subTab = 1 },
+                    onOpenQueue = { subTab = 3 },
+                    onOpenCarMode = { showCarMode = true }
+                )
+            }
             1 -> EqualizerDspTab(
                 dsp = dsp,
                 customPresets = customPresets,
-                hasCurrentTrack = playback.currentTrack != null,
+                hasCurrentTrack = currentTrackUri != null,
                 activeOutputRoute = activeOutputRoute,
                 autoEqByRoute = autoEqByRoute,
                 autoPlayOnConnect = autoPlayOnConnect,
@@ -335,7 +345,7 @@ private fun MusicScreenContent(
                 playCounts = playCounts,
                 recentlyPlayed = recentlyPlayed,
                 isScanning = isScanning,
-                currentTrackUri = playback.currentTrack?.uri?.toString(),
+                currentTrackUri = currentTrackUri,
                 musicVm = musicVm,
                 onRequestPermissionOrScan = {
                     if (hasPerm) musicVm.scanLibrary() else permLauncher.launch(audioPerm)
@@ -351,23 +361,29 @@ private fun MusicScreenContent(
                 onExportM3u = { plName -> m3uExportPlaylistName = plName; exportM3uLauncher.launch("${plName}.m3u") },
                 onImportM3u = { importM3uLauncher.launch(arrayOf("*/*")) }
             )
-            3 -> LyricsAndQueueTab(
-                playback = playback,
-                lyrics = lyrics,
-                queue = queue,
-                musicVm = musicVm,
-                onImportLrc = { pickLrcLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
-                onEditLyrics = { showLyricsEditor = true }
-            )
-            4 -> RandomPlayTab(
-                library = visibleLibrary,
-                favorites = favorites,
-                playCounts = playCounts,
-                queue = queue,
-                playback = playback,
-                musicVm = musicVm,
-                onJumpToPlayer = { onOpenFullScreenPlayer() }
-            )
+            3 -> {
+                val playback by musicVm.playback.collectAsState()
+                LyricsAndQueueTab(
+                    playback = playback,
+                    lyrics = lyrics,
+                    queue = queue,
+                    musicVm = musicVm,
+                    onImportLrc = { pickLrcLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
+                    onEditLyrics = { showLyricsEditor = true }
+                )
+            }
+            4 -> {
+                val playback by musicVm.playback.collectAsState()
+                RandomPlayTab(
+                    library = visibleLibrary,
+                    favorites = favorites,
+                    playCounts = playCounts,
+                    queue = queue,
+                    playback = playback,
+                    musicVm = musicVm,
+                    onJumpToPlayer = { onOpenFullScreenPlayer() }
+                )
+            }
         }
     }
 
@@ -420,6 +436,7 @@ private fun MusicScreenContent(
 
     // Add Bookmark Dialog
     if (showBookmarkDialog) {
+        val playback by musicVm.playback.collectAsState()
         var bmNote by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showBookmarkDialog = false },
@@ -444,6 +461,7 @@ private fun MusicScreenContent(
 
     // In-App Tag Editor + Technical File Info Dialog
     if (showTagInfoDialog) {
+        val playback by musicVm.playback.collectAsState()
         val t = playback.currentTrack
         var editTitle by remember(t) { mutableStateOf(t?.title ?: "") }
         var editArtist by remember(t) { mutableStateOf(t?.artist ?: "") }
@@ -505,6 +523,7 @@ private fun MusicScreenContent(
 
     // Car / Driving Mode Full-Screen OLED Safe UI
     if (showCarMode) {
+        val playback by musicVm.playback.collectAsState()
         ZurvanCarModeDialog(
             playback = playback,
             favorites = favorites,
@@ -2157,6 +2176,7 @@ private fun MusicLibraryTab(
     var currentFolderPrefix by remember { mutableStateOf("") }
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var actionMenuTrack by remember { mutableStateOf<AudioTrackItem?>(null) }
 
     val baseList = remember(library, search, sortOrder, sortAsc, playCounts) {
         val filtered = if (search.isBlank()) library
@@ -2425,11 +2445,14 @@ private fun MusicLibraryTab(
                                 }
                             }
                         } else {
-                            itemsIndexed(tracksToShow, key = { _, it -> "${category}_${it.uri}" }) { idx, t ->
-                                val active = t.uri.toString() == currentTrackUri
-                                val isChecked = selectedUris.contains(t.uri.toString())
-                                val isFav = favorites.contains(t.uri.toString())
-                                var rowMenuOpen by remember { mutableStateOf(false) }
+                            itemsIndexed(
+                                items = tracksToShow,
+                                key = { _, it -> "${category}_${it.uri}" },
+                                contentType = { _, _ -> "track" }
+                            ) { idx, t ->
+                                val uriStr = t.uri.toString()
+                                val active = uriStr == currentTrackUri
+                                val isChecked = if (multiSelectMode) selectedUris.contains(uriStr) else false
 
                                 Column(Modifier.fillMaxWidth()) {
                                     Row(
@@ -2508,43 +2531,13 @@ private fun MusicLibraryTab(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        Box {
-                                            IconButton(onClick = { rowMenuOpen = true }, modifier = Modifier.size(30.dp)) {
-                                                Icon(
-                                                    Icons.Rounded.MoreVert,
-                                                    "Track Actions",
-                                                    Modifier.size(17.dp),
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            DropdownMenu(expanded = rowMenuOpen, onDismissRequest = { rowMenuOpen = false }) {
-                                                DropdownMenuItem(
-                                                    text = { Text("Play Next") },
-                                                    leadingIcon = { Icon(Icons.Rounded.QueuePlayNext, null, Modifier.size(18.dp), tint = AmberWarm) },
-                                                    onClick = { rowMenuOpen = false; musicVm.playNextInQueue(t) }
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text(if (isFav) "Remove Favorite" else "Add to Favorites") },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                                            null, Modifier.size(18.dp),
-                                                            tint = if (isFav) RoseAlert else MaterialTheme.colorScheme.onSurface
-                                                        )
-                                                    },
-                                                    onClick = { rowMenuOpen = false; musicVm.toggleFavorite(t) }
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text("Add to Playlist") },
-                                                    leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, Modifier.size(18.dp), tint = TealNeon) },
-                                                    onClick = { rowMenuOpen = false; onAddTracksToPlaylist(listOf(t)) }
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text("Add to Queue End") },
-                                                    leadingIcon = { Icon(Icons.Rounded.AddToQueue, null, Modifier.size(18.dp)) },
-                                                    onClick = { rowMenuOpen = false; musicVm.addToQueueEnd(listOf(t)) }
-                                                )
-                                            }
+                                        IconButton(onClick = { actionMenuTrack = t }, modifier = Modifier.size(30.dp)) {
+                                            Icon(
+                                                Icons.Rounded.MoreVert,
+                                                "Track Actions",
+                                                Modifier.size(17.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                     }
                                     HorizontalDivider(
@@ -2773,6 +2766,49 @@ private fun MusicLibraryTab(
             }
         }
     }
+
+    actionMenuTrack?.let { t ->
+        val isFav = favorites.contains(t.uri.toString())
+        AlertDialog(
+            onDismissRequest = { actionMenuTrack = null },
+            title = {
+                Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    DropdownMenuItem(
+                        text = { Text("Play Next") },
+                        leadingIcon = { Icon(Icons.Rounded.QueuePlayNext, null, Modifier.size(18.dp), tint = AmberWarm) },
+                        onClick = { actionMenuTrack = null; musicVm.playNextInQueue(t) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (isFav) "Remove Favorite" else "Add to Favorites") },
+                        leadingIcon = {
+                            Icon(
+                                if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                null, Modifier.size(18.dp),
+                                tint = if (isFav) RoseAlert else MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        onClick = { actionMenuTrack = null; musicVm.toggleFavorite(t) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Add to Playlist") },
+                        leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, Modifier.size(18.dp), tint = TealNeon) },
+                        onClick = { actionMenuTrack = null; onAddTracksToPlaylist(listOf(t)) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Add to Queue End") },
+                        leadingIcon = { Icon(Icons.Rounded.AddToQueue, null, Modifier.size(18.dp)) },
+                        onClick = { actionMenuTrack = null; musicVm.addToQueueEnd(listOf(t)) }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { actionMenuTrack = null }) { Text("Close") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -2902,10 +2938,12 @@ private fun LyricsAndQueueTab(
 @Composable
 private fun TrackCoverThumbnail(uri: Uri, isActive: Boolean, sizeDp: Int = 48) {
     val context = LocalContext.current
-    var cover by remember(uri) { mutableStateOf(MusicLibraryScanner.peekTrackThumbnail(uri)) }
+    var cover by remember(uri) { mutableStateOf(MusicLibraryScanner.peekTrackImageBitmap(uri)) }
     LaunchedEffect(uri) {
         if (cover == null && !MusicLibraryScanner.hasNoArtCached(uri)) {
-            cover = withContext(Dispatchers.IO) { MusicLibraryScanner.loadTrackThumbnail(context, uri) }
+            cover = withContext(MusicLibraryScanner.thumbDispatcher) {
+                MusicLibraryScanner.loadTrackImageBitmap(context, uri)
+            }
         }
     }
     Box(
@@ -2917,7 +2955,7 @@ private fun TrackCoverThumbnail(uri: Uri, isActive: Boolean, sizeDp: Int = 48) {
     ) {
         if (cover != null) {
             Image(
-                bitmap = cover!!.asImageBitmap(),
+                bitmap = cover!!,
                 contentDescription = "Album Cover",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

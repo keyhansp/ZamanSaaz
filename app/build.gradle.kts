@@ -16,8 +16,8 @@ android {
         applicationId = "ir.zamansaz.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "27.0.0-ZURVANOFFICEPRO"
+        versionCode = 36
+        versionName = "32.0.0-ZURVANSLIPNETCOMPLETE"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -34,8 +34,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Signed with Zurvan's fixed keystore for seamless in-place updates;
+            // non-debuggable Release build unlocks full Compose LazyColumn AOT/JIT speed.
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -125,4 +129,7 @@ dependencies {
 
     // Lightweight pure-Java QR Code generator & decoder (offline, zero native bloat)
     implementation("com.google.zxing:core:3.5.3")
+
+    // Interactive Offline-Capable Map Engine for Zurvan Navigation (Neshan + OSM Hybrid)
+    implementation("org.osmdroid:osmdroid-android:6.1.20")
 }

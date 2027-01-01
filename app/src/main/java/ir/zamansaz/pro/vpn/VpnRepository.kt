@@ -83,7 +83,9 @@ class VpnRepository(context: Context) {
             dnsttEnabled = prefs.getBoolean("dnstt_enabled", false),
             dnsttResolver = prefs.getString("dnstt_resolver", "8.8.8.8:53") ?: "8.8.8.8:53",
             dnsttDomain = prefs.getString("dnstt_domain", "") ?: "",
-            dnsttPubKey = prefs.getString("dnstt_pubkey", "") ?: ""
+            dnsttPubKey = prefs.getString("dnstt_pubkey", "") ?: "",
+            allowLanProxy = prefs.getBoolean("allow_lan_proxy", false),
+            lanProxyPort = prefs.getInt("lan_proxy_port", 2080).coerceIn(1024, 65535)
         )
     }
 
@@ -104,6 +106,8 @@ class VpnRepository(context: Context) {
             .putString("dnstt_resolver", s.dnsttResolver.trim())
             .putString("dnstt_domain", s.dnsttDomain.trim())
             .putString("dnstt_pubkey", s.dnsttPubKey.trim())
+            .putBoolean("allow_lan_proxy", s.allowLanProxy)
+            .putInt("lan_proxy_port", s.lanProxyPort.coerceIn(1024, 65535))
             .apply()
     }
 

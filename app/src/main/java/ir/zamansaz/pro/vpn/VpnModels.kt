@@ -213,7 +213,9 @@ data class VpnSettings(
     val dnsttEnabled: Boolean = false,
     val dnsttResolver: String = "8.8.8.8:53",
     val dnsttDomain: String = "",
-    val dnsttPubKey: String = ""
+    val dnsttPubKey: String = "",
+    val allowLanProxy: Boolean = false,
+    val lanProxyPort: Int = 2080
 )
 
 data class InstalledAppInfo(

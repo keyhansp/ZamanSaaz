@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
 import ir.zamansaz.pro.music.MusicViewModel
+import ir.zamansaz.pro.navigation.NavigationViewModel
 import ir.zamansaz.pro.service.BiometricLockHelper
 import ir.zamansaz.pro.ui.screens.*
 import ir.zamansaz.pro.ui.theme.AmberWarm
@@ -74,6 +75,7 @@ class MainActivity : FragmentActivity() {
             val videoVm: VideoViewModel = viewModel()
             val vpnVm: VpnViewModel = viewModel()
             val officeVm: OfficeViewModel = viewModel()
+            val navVm: NavigationViewModel = viewModel()
             val dark by vm.darkTheme.collectAsState()
             val dynamic by vm.dynamicColor.collectAsState()
             val biometricEnabled by vm.biometricEnabled.collectAsState()
@@ -119,7 +121,7 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 } else {
-                    ZamanSazRoot(vm = vm, musicVm = musicVm, videoVm = videoVm, vpnVm = vpnVm, officeVm = officeVm, initialTab = initialTab, incomingAudioUri = audioIncoming, onConsumedIncomingAudio = { pendingAudioUriState.value = null }, incomingOfficeUri = officeIncoming, onConsumedIncomingOffice = { pendingOfficeUriState.value = null })
+                    ZamanSazRoot(vm = vm, musicVm = musicVm, videoVm = videoVm, vpnVm = vpnVm, officeVm = officeVm, navVm = navVm, initialTab = initialTab, incomingAudioUri = audioIncoming, onConsumedIncomingAudio = { pendingAudioUriState.value = null }, incomingOfficeUri = officeIncoming, onConsumedIncomingOffice = { pendingOfficeUriState.value = null })
                 }
             }
         }
@@ -181,6 +183,7 @@ fun ZamanSazRoot(
     videoVm: VideoViewModel,
     vpnVm: VpnViewModel,
     officeVm: OfficeViewModel,
+    navVm: NavigationViewModel,
     initialTab: Int = 0,
     incomingAudioUri: Uri? = null,
     onConsumedIncomingAudio: () -> Unit = {},
@@ -193,6 +196,7 @@ fun ZamanSazRoot(
     var showFullScreenMusicPlayer by remember { mutableStateOf(false) }
     var showVpnScreen by remember { mutableStateOf(false) }
     var showOfficeScreen by remember { mutableStateOf(false) }
+    var showNavScreen by remember { mutableStateOf(false) }
     val vpnRuntime by vpnVm.runtime.collectAsState()
     var showShutdown by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
@@ -323,6 +327,13 @@ fun ZamanSazRoot(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showNavScreen = true }) {
+                        Icon(
+                            Icons.Rounded.Navigation,
+                            contentDescription = "مسیریاب نشان زروان",
+                            tint = if (showNavScreen) TealNeon else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                     IconButton(onClick = { showOfficeScreen = true }) {
                         Icon(
                             Icons.Rounded.Description,
@@ -530,6 +541,13 @@ fun ZamanSazRoot(
         ZurvanOfficeFullScreen(
             officeVm = officeVm,
             onClose = { showOfficeScreen = false }
+        )
+    }
+
+    if (showNavScreen) {
+        ZurvanNavigationFullScreen(
+            navVm = navVm,
+            onClose = { showNavScreen = false }
         )
     }
     }

@@ -78,6 +78,8 @@ fun ZurvanVpnFullScreen(
         if (uri != null) vpnVm.importFromQrImage(uri)
     }
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
+    var vpnSectionTab by remember { mutableIntStateOf(0) } // 0=sing-box VPN, 1=SlipNet, 2=DNS Scanner
+    var slipNetQrPayload by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -121,7 +123,7 @@ fun ZurvanVpnFullScreen(
                     Column {
                         Text("فیلترشکن زوروان پرو", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White)
                         Text(
-                            "sing-box 1.13.14 Ultra • CommandClient • QR • Failover",
+                            "sing-box 1.13.14 Ultra • SlipNet DNS Tunnel • DNS Scanner",
                             fontSize = 10.sp,
                             color = TealNeon.copy(alpha = 0.85f)
                         )
@@ -150,10 +152,44 @@ fun ZurvanVpnFullScreen(
             )
         }
     ) { padding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+        ) {
+            TabRow(
+                selectedTabIndex = vpnSectionTab,
+                containerColor = Color(0xFF0A111D),
+                contentColor = TealNeon
+            ) {
+                Tab(
+                    selected = vpnSectionTab == 0,
+                    onClick = { vpnSectionTab = 0 },
+                    text = { Text("فیلترشکن", fontSize = 12.sp, fontWeight = if (vpnSectionTab == 0) FontWeight.Bold else FontWeight.Normal) }
+                )
+                Tab(
+                    selected = vpnSectionTab == 1,
+                    onClick = { vpnSectionTab = 1 },
+                    text = { Text("اسلیپ‌نت", fontSize = 12.sp, fontWeight = if (vpnSectionTab == 1) FontWeight.Bold else FontWeight.Normal) }
+                )
+                Tab(
+                    selected = vpnSectionTab == 2,
+                    onClick = { vpnSectionTab = 2 },
+                    text = { Text("اسکنر DNS", fontSize = 12.sp, fontWeight = if (vpnSectionTab == 2) FontWeight.Bold else FontWeight.Normal) }
+                )
+            }
+
+            when (vpnSectionTab) {
+                1 -> SlipNetProfilesTab(
+                    vpnVm = vpnVm,
+                    runtime = runtime,
+                    onRequestVpnPermission = { prep -> vpnPermissionLauncher.launch(prep) },
+                    onShowQrText = { title, uri -> slipNetQrPayload = title to uri }
+                )
+                2 -> SlipNetDnsScannerTab(vpnVm = vpnVm)
+                else -> LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
                 .padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp)
@@ -555,6 +591,32 @@ fun ZurvanVpnFullScreen(
                 }
             }
         }
+            }
+        }
+    }
+
+    // SlipNet QR Code Export Dialog
+    slipNetQrPayload?.let { (qrTitle, qrUri) ->
+        val bmp = remember(qrUri) { VpnQrHelper.generateQrBitmap(qrUri, 640) }
+        AlertDialog(
+            onDismissRequest = { slipNetQrPayload = null },
+            title = { Text("QR کد اسلیپ‌نت • $qrTitle", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (bmp != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "SlipNet QR",
+                            modifier = Modifier.size(230.dp)
+                        )
+                    }
+                    Text(qrUri, maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 10.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { slipNetQrPayload = null }) { Text("بستن") }
+            }
+        )
     }
 
     // Add Link / Subscription Dialog
