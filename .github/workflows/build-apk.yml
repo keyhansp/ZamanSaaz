@@ -1,4 +1,4 @@
-name: Build ZamanSaz Pro Android APK
+name: Build Zurvan Android APK
 
 on:
   push:
@@ -17,25 +17,111 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Set up Go (for SlipNet & DNSTT Native DNS Tunnel Engines)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Build & Bundle ALL SlipNet Native Engines (DNSTT, NoizDNS, VayDNS, Slipstream, NaiveProxy, Tor)
+        env:
+          GOTOOLCHAIN: auto
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
+
+          echo "=== 1. Building Official SlipNet Go CLI Engine (libslipnet.so) ==="
+          if git clone --depth 1 https://github.com/anonvector/SlipNet.git /tmp/slipnet_src; then
+            if [ -d /tmp/slipnet_src/cli ]; then
+              (
+                cd /tmp/slipnet_src/cli
+                GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libslipnet.so" . || true
+                GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/armeabi-v7a/libslipnet.so" . || true
+              )
+            fi
+          fi
+
+          echo "=== 2. Building Official DNSTT Client Fallback Engine (libdnstt.so) ==="
+          if git clone --depth 1 https://www.bamsoftware.com/git/dnstt.git /tmp/dnstt_src; then
+            if [ -d /tmp/dnstt_src/dnstt-client ]; then
+              (
+                cd /tmp/dnstt_src/dnstt-client
+                GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libdnstt.so" . || true
+                GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/armeabi-v7a/libdnstt.so" . || true
+              )
+            fi
+          fi
+
+          echo "=== 3. Extracting Prebuilt Slipstream (Rust QUIC), NaiveProxy & Tor/Lyrebird Binaries from SlipNet Releases ==="
+          python3 - << 'PYEOF'
+          import json, os, urllib.request, zipfile
+
+          api_url = "https://api.github.com/repos/anonvector/SlipNet/releases/latest"
+          req = urllib.request.Request(api_url, headers={"User-Agent": "Zurvan-CI/1.0"})
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  rel = json.loads(resp.read().decode("utf-8"))
+              assets = rel.get("assets", [])
+              for abi in ["arm64-v8a", "armeabi-v7a"]:
+                  cand = next((a for a in assets if "full-release" in a["name"] and abi in a["name"] and a["name"].endswith(".apk")), None)
+                  if not cand:
+                      continue
+                  apk_path = f"/tmp/slipnet_{abi}.apk"
+                  print(f"Downloading {cand['name']} ...")
+                  urllib.request.urlretrieve(cand["browser_download_url"], apk_path)
+                  out_dir = f"app/src/main/jniLibs/{abi}"
+                  os.makedirs(out_dir, exist_ok=True)
+                  with zipfile.ZipFile(apk_path, "r") as zf:
+                      for member in zf.namelist():
+                          if not member.startswith(f"lib/{abi}/") or not member.endswith(".so"):
+                              continue
+                          base = os.path.basename(member)
+                          # NEVER copy libgojni.so (would conflict with sing-box libbox.aar)
+                          if base in ("libgojni.so", "libslipnet.so", "libdnstt.so"):
+                              continue
+                          if any(k in base.lower() for k in ("slipstream", "naive", "tor", "lyrebird", "obfs", "snowflake", "ssl", "crypto")):
+                              dst = os.path.join(out_dir, base)
+                              with zf.open(member) as src, open(dst, "wb") as f_out:
+                                  f_out.write(src.read())
+                              print(f"  Bundled {abi}/{base}")
+          except Exception as e:
+              print(f"Optional SlipNet release extraction skipped: {e}")
+          PYEOF
+
+          ls -lh app/src/main/jniLibs/arm64-v8a/ app/src/main/jniLibs/armeabi-v7a/ || true
+
+      - name: Download Official sing-box 1.13.14 Core (libbox.aar)
+        run: |
+          mkdir -p app/libs
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+            "https://jitpack.io/com/github/singbox-android/libbox/1.13.14/libbox-1.13.14.aar" \
+            -o app/libs/libbox.aar
+          ls -lh app/libs/libbox.aar
+
       - name: Download Modern Persian Font (Vazirmatn)
         run: |
           mkdir -p app/src/main/res/font
-          curl -fsSL -o app/src/main/res/font/vazirmatn_regular.ttf "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Regular.ttf"
-          curl -fsSL -o app/src/main/res/font/vazirmatn_medium.ttf "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Medium.ttf"
-          curl -fsSL -o app/src/main/res/font/vazirmatn_bold.ttf "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Bold.ttf"
-          curl -fsSL -o app/src/main/res/font/vazirmatn_extrabold.ttf "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-ExtraBold.ttf"
+          download_font() {
+            local out="$1"
+            local file="$2"
+            curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$out" "https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/fonts/ttf/$file" \
+            || curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$out" "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/$file"
+          }
+          download_font app/src/main/res/font/vazirmatn_regular.ttf Vazirmatn-Regular.ttf
+          download_font app/src/main/res/font/vazirmatn_medium.ttf Vazirmatn-Medium.ttf
+          download_font app/src/main/res/font/vazirmatn_bold.ttf Vazirmatn-Bold.ttf
+          download_font app/src/main/res/font/vazirmatn_extrabold.ttf Vazirmatn-ExtraBold.ttf
 
       - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Build Signed Release APK
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ZamanSaz-Pro-Android-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Zurvan-Android-APK
+          path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30
