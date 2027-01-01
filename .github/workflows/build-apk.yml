@@ -12,7 +12,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
@@ -21,6 +21,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.24'
+          cache: false
 
       - name: Build & Bundle ALL SlipNet Native Engines (DNSTT, NoizDNS, VayDNS, Slipstream, NaiveProxy, Tor)
         env:
@@ -30,8 +31,19 @@ jobs:
           mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
 
           echo "=== 1. Building Official SlipNet Go CLI Engine (libslipnet.so) ==="
-          if git clone --depth 1 https://github.com/anonvector/SlipNet.git /tmp/slipnet_src; then
+          if git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/anonvector/SlipNet.git /tmp/slipnet_src; then
             if [ -d /tmp/slipnet_src/cli ]; then
+              if [ ! -f /tmp/slipnet_src/cli/resolvers.txt ]; then
+                FOUND_RES=$(find /tmp/slipnet_src -name "resolvers.txt" -type f | head -n 1 || true)
+                if [ -n "$FOUND_RES" ]; then
+                  cp "$FOUND_RES" /tmp/slipnet_src/cli/resolvers.txt
+                else
+                  printf "1.1.1.1\n8.8.8.8\n9.9.9.9\n" > /tmp/slipnet_src/cli/resolvers.txt
+                fi
+              fi
+              if [ ! -f /tmp/slipnet_src/vaydns/go.mod ]; then
+                git clone --depth 1 https://github.com/anonvector/vaydns.git /tmp/slipnet_src/vaydns || true
+              fi
               (
                 cd /tmp/slipnet_src/cli
                 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libslipnet.so" . || true
@@ -75,7 +87,6 @@ jobs:
                           if not member.startswith(f"lib/{abi}/") or not member.endswith(".so"):
                               continue
                           base = os.path.basename(member)
-                          # NEVER copy libgojni.so (would conflict with sing-box libbox.aar)
                           if base in ("libgojni.so", "libslipnet.so", "libdnstt.so"):
                               continue
                           if any(k in base.lower() for k in ("slipstream", "naive", "tor", "lyrebird", "obfs", "snowflake", "ssl", "crypto")):
